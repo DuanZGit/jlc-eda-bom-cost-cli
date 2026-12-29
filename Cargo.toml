@@ -1,0 +1,20 @@
+[package]
+name = "jlc-bom-cost"
+version = "0.1.0"
+edition = "2021"
+description = "嘉立创EDA 专业版 .eprj3 BOM 成本与采买分析 CLI"
+license = "MIT"
+
+[[bin]]
+name = "jlc-bom-cost"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.10", default-features = false, features = ["json", "tls"] }
+
+[profile.release]
+opt-level = "s"
+lto = true

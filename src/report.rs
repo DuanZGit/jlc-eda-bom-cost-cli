@@ -1,0 +1,207 @@
+//! 成本报告的数据结构与 Markdown 渲染
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AltSuggestion {
+    pub code: String,
+    pub model: String,
+    pub class: String,
+    pub stock: i64,
+    pub price_at_demand: Option<f64>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalyzeLine {
+    pub designators: Vec<String>,
+    pub quantity_per_board: usize,
+    pub demand: u32,
+    pub value: String,
+    pub footprint: String,
+    pub lcsc: Option<String>,
+    pub part_name: String,
+    pub jlc_class: String,
+    pub model: String,
+    pub brand: String,
+    pub stock: Option<i64>,
+    pub moq: Option<u32>,
+    pub currency: String,
+    /// 价格来源: network / cache / jlcpcb-search / ""
+    pub price_source: String,
+    pub unit_price: Option<f64>,
+    pub subtotal: Option<f64>,
+    pub tier_ladder: Option<u32>,
+    pub below_moq: bool,
+    pub lookup_error: Option<String>,
+    pub alternatives: Vec<AltSuggestion>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalyzeReport {
+    pub project_path: String,
+    pub qty: u32,
+    pub rate: f64,
+    pub currency: String,
+    pub lines: Vec<AnalyzeLine>,
+    pub total_usd: f64,
+    pub total_cny: f64,
+    pub quoted_lines: usize,
+    pub failed_lines: usize,
+    pub warnings: Vec<String>,
+}
+
+fn fmt_price(p: f64) -> String {
+    if p >= 1.0 {
+        format!("{p:.2}")
+    } else if p >= 0.01 {
+        format!("{p:.4}")
+    } else {
+        format!("{p:.5}")
+    }
+}
+
+pub fn fmt_price_pub(p: f64) -> String {
+    fmt_price(p)
+}
+
+pub fn render_markdown(r: &AnalyzeReport) -> String {
+    let mut s = String::new();
+    s.push_str("# BOM 成本与采买分析报告\n\n");
+    s.push_str(&format!("- 工程：`{}`\n", r.project_path));
+    s.push_str(&format!("- 采购套数：{}\n", r.qty));
+    s.push_str(&format!(
+        "- 器件种类：{} 种 / 位号 {} 个\n",
+        r.lines.len(),
+        r.lines.iter().map(|l| l.quantity_per_board).sum::<usize>()
+    ));
+    s.push_str(&format!(
+        "- 币种：{}（立创商城商品详情接口原币种）；估算汇率 1 USD = {} CNY（`--rate` 可改）\n",
+        r.currency, r.rate
+    ));
+    s.push_str("\n## 1. BOM 成本明细\n\n");
+    s.push_str("| # | 位号 | 每套 | 需求 | 值 | 封装 | 立创编号 | 型号 | 类型 | 阶梯价(USD) | 小计(USD) | 库存 |\n");
+    s.push_str("|---:|---|---:|---:|---|---|---|---|---|---:|---:|---:|\n");
+    for (i, l) in r.lines.iter().enumerate() {
+        let des = l.designators.join(", ");
+        let lcsc = l.lcsc.clone().unwrap_or_else(|| "-".to_string());
+        let class = if l.jlc_class.is_empty() {
+            "-".to_string()
+        } else {
+            l.jlc_class.replace(" Part", "")
+        };
+        let unit = l
+            .unit_price
+            .map(fmt_price)
+            .unwrap_or_else(|| "查询失败".to_string());
+        let sub = l
+            .subtotal
+            .map(|v| format!("{v:.4}"))
+            .unwrap_or_else(|| "-".to_string());
+        let stock = l.stock.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string());
+        s.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            i + 1,
+            des,
+            l.quantity_per_board,
+            l.demand,
+            l.value,
+            l.footprint,
+            lcsc,
+            if l.model.is_empty() { "-" } else { &l.model },
+            class,
+            unit,
+            sub,
+            stock
+        ));
+    }
+
+    s.push_str("\n## 2. 成本汇总\n\n");
+    s.push_str("| 项目 | 数值 |\n|---|---:|\n");
+    s.push_str(&format!("| 已报价器件 | {} / {} 种 |\n", r.quoted_lines, r.lines.len()));
+    s.push_str(&format!("| 合计（USD） | ${:.4} |\n", r.total_usd));
+    s.push_str(&format!(
+        "| 合计（CNY 估算，汇率 {}） | ¥{:.2} |\n",
+        r.rate, r.total_cny
+    ));
+    if r.qty > 0 {
+        s.push_str(&format!("| 单套成本（USD） | ${:.4} |\n", r.total_usd / r.qty as f64));
+    }
+    s.push_str(&format!("| 无报价/查询失败 | {} 种 |\n", r.failed_lines));
+
+    if r.lines.iter().any(|l| !l.alternatives.is_empty()) {
+        s.push_str("\n## 3. 替代料建议\n\n");
+        for l in r.lines.iter().filter(|l| !l.alternatives.is_empty()) {
+            let lcsc = l.lcsc.clone().unwrap_or_default();
+            s.push_str(&format!(
+                "### {}（{}，{}，{}）\n\n",
+                l.designators.join(","),
+                lcsc,
+                l.value,
+                l.footprint
+            ));
+            s.push_str("| 候选编号 | 型号 | 库类型 | 需求价(USD) | 库存 | 理由 |\n|---|---|---|---:|---:|---|\n");
+            for a in &l.alternatives {
+                s.push_str(&format!(
+                    "| {} | {} | {} | {} | {} | {} |\n",
+                    a.code,
+                    a.model,
+                    if a.class == "base" { "基础库" } else { "扩展库" },
+                    a.price_at_demand.map(fmt_price).unwrap_or_else(|| "-".into()),
+                    a.stock,
+                    a.reason
+                ));
+            }
+            s.push('\n');
+        }
+    }
+
+    s.push_str("\n## 4. 异常与提示\n\n");
+    let mut any = false;
+    for l in &r.lines {
+        if let Some(e) = &l.lookup_error {
+            any = true;
+            s.push_str(&format!(
+                "- ❌ {}（{}）: {}\n",
+                l.designators.join(","),
+                l.lcsc.clone().unwrap_or_else(|| "无立创编号".into()),
+                e
+            ));
+        }
+        if l.below_moq {
+            any = true;
+            s.push_str(&format!(
+                "- ⚠️ {}（{}）: 需求 {} 低于最小起订量 {}，已按最低阶梯价估算\n",
+                l.designators.join(","),
+                l.lcsc.clone().unwrap_or_default(),
+                l.demand,
+                l.moq.unwrap_or(0)
+            ));
+        }
+        if l.price_source == "jlcpcb-search" {
+            any = true;
+            s.push_str(&format!(
+                "- ℹ️ {}（{}）: 立创商城详情接口无此料，价格/库存来自嘉立创 SMT 搜索接口\n",
+                l.designators.join(","),
+                l.lcsc.clone().unwrap_or_default()
+            ));
+        }
+        if l.stock == Some(0) && l.lookup_error.is_none() {
+            any = true;
+            s.push_str(&format!(
+                "- ⚠️ {}（{}）: 当前库存为 0，需等待补货或换料\n",
+                l.designators.join(","),
+                l.lcsc.clone().unwrap_or_default()
+            ));
+        }
+    }
+    for w in &r.warnings {
+        any = true;
+        s.push_str(&format!("- ⚠️ {w}\n"));
+    }
+    if !any {
+        s.push_str("- 无\n");
+    }
+    s.push_str("\n> 价格与库存为查询时刻的接口返回值，仅供选型估算，请以下单页面为准。\n");
+    s
+}
