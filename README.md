@@ -101,6 +101,10 @@ jlc-bom-cost alternatives 0402WGF1001TCE --top 3
 - `--cache <dir>` 保存接口原始响应；`--offline` 只读缓存。
 - 退出码：`0` 正常；`1` 致命错误（路径不存在、工程无器件等）；`4` analyze 完成但有器件查价失败。
 
+## 演示视频
+
+`demo/demo.mp4`（78 秒，终端画面由真实命令输出渲染，无露脸无剪辑）— 时间轴见 [demo/README.md](demo/README.md)。
+
 ## 测试案例
 
 详见 [tests/cases/README.md](tests/cases/README.md)（6 个案例，每个含安装步骤、运行命令、预期结果）。
