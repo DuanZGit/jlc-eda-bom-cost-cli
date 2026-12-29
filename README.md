@@ -1,29 +1,147 @@
 # jlc-bom-cost-cli
 
-**嘉立创EDA 专业版 BOM 成本与采买分析 CLI**（Rust）
+**嘉立创EDA 专业版 BOM 成本与采买分析 CLI**（Rust，单二进制）
 
 > 参赛：AI 驱动硬件开发工具生态热身赛 · 工具生态赛道
 > 话题：**#嘉立创EDA AI生态热身赛**
 
 读嘉立创EDA专业版的 `.eprj3` 工程 → 导出 BOM → 按立创商城器件编号查价格与库存 → 输出成本报告 + 替代料建议。
 
-## 功能
+```
+.eprj3 (sch/**/*.esch2)  ──►  BOM (位号/数量/值/封装/立创编号)
+                                   │
+            ┌──────────────────────┼───────────────────────┐
+            ▼                      ▼                       ▼
+   立创商城商品详情接口      阶梯价 + 库存           嘉立创 SMT 搜索
+   wmsc.lcsc.com            按需求数量匹配          替代料候选
+            └──────────────────────┼───────────────────────┘
+                                   ▼
+                    report.md（人读） + report.json（机读）
+```
 
-- `bom`：解析 `.eprj3` 工程，导出 BOM（位号 / 数量 / 值 / 封装 / 立创编号 / 名称 / 基础库或扩展库）
-- `analyze`：按立创编号查阶梯价与库存，按采购数量计算成本，输出 Markdown + JSON 报告
-- `alternatives`：为 BOM 中的器件给出替代料候选（价格、库存、基础库优先）
-- 异常可读：查无此料、无价格、网络失败、损坏工程都会给出明确错误与退出码
-- 支持本地缓存与离线重放（`--offline`）
+## 安装
+
+1. 安装 Rust 稳定版：<https://rustup.rs>
+2. 编译：
+
+```bash
+cargo build --release
+# Windows: target\release\jlc-bom-cost.exe
+# Linux/macOS: target/release/jlc-bom-cost
+```
+
+3. （可选）把二进制加入 PATH，或直接 `cargo run --release -- <子命令>`。
+
+## 快速开始
+
+示例工程随仓库提供：`examples/555呼吸灯-锂电TypeC充电/`（用嘉立创EDA专业版 v4.1.148 + easyeda-cli-skill 通过 CLI 生成的「锂电池供电 555 呼吸灯板，Type-C 充电」）。
+
+### 1) 离线解析 BOM
+
+```bash
+jlc-bom-cost bom "examples/555呼吸灯-锂电TypeC充电"
+```
+
+```
+工程: examples/555呼吸灯-锂电TypeC充电  |  器件种类 20  |  位号 27
+No.  位号            数量  值        封装           立创编号     名称                    类型
+1    C1,C2,C3,C6     4     10µF      0603           C15415       10uF ±20% 16V           Extended
+...
+20   U3              1     NE555     SOP-8-4.0mm    C504549      NE555                   Extended
+```
+
+`--json` 输出结构化结果；`--out bom.csv` 写文件。
+
+### 2) 查价 + 成本报告 + 替代料建议
+
+```bash
+jlc-bom-cost analyze "examples/555呼吸灯-锂电TypeC充电" --qty 10 --cache ./cache --out report.md
+```
+
+```
+已写入 report.md
+已报价 20/20 种，合计 $9.9020（≈ ¥71.29），查询失败 0 种
+```
+
+`report.md` 结构：BOM 成本明细 → 成本汇总 → 替代料建议 → 异常与提示。
+常用参数：`--qty`（采购套数）、`--rate`（USD→CNY 估算汇率，默认 7.2）、`--offline`（只读缓存）、`--top`（每器件候选数）、`--no-alternatives`、`--json`。
+
+### 3) 查单个编号
+
+```bash
+jlc-bom-cost check C11702
+```
+
+```
+立创编号: C11702
+型号: 0402WGF1001TCE  品牌: UNI-ROYAL  封装: 0402
+库存: 3373900  最小起订: 100  币种: USD  来源: network
+阶梯价:
+  >= 100       $0.0009
+  >= 1000      $0.0007
+  ...
+```
+
+### 4) 替代料关键字搜索
+
+```bash
+jlc-bom-cost alternatives 0402WGF1001TCE --top 3
+```
+
+## 数据来源与行为说明
+
+| 数据 | 接口 | 说明 |
+|---|---|---|
+| 价格/库存 | `https://wmsc.lcsc.com/ftps/wm/product/detail?productCode=C…` | 立创商城（国际站）商品详情，USD 计价；有 20s 超时、3 次重试 |
+| 替代料 | `https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList` | 嘉立创 SMT 器件搜索（POST） |
+| 回退 | 立创详情返回 `result:null` 时，按编号在嘉立创 SMT 搜索里查 | 报告中标注“价格来自嘉立创 SMT 搜索接口” |
+
+- 阶梯价按**需求数量**取 `ladder <= 需求` 的最大档；低于最低档/起订量时按最低档估算并给出 ⚠️ 提示。
+- 库存为 0、查无此料、网络失败都会在「异常与提示」里逐条列出，**不伪造价格**。
+- `--cache <dir>` 保存接口原始响应；`--offline` 只读缓存。
+- 退出码：`0` 正常；`1` 致命错误（路径不存在、工程无器件等）；`4` analyze 完成但有器件查价失败。
+
+## 测试案例
+
+详见 [tests/cases/README.md](tests/cases/README.md)（6 个案例，每个含安装步骤、运行命令、预期结果）。
+
+```bash
+cargo build --release
+bash tests/run_all.sh      # 2026-12-29 实测 PASS=6 FAIL=0
+cargo test                 # 离线集成测试 5 项
+```
+
+| 编号 | 验证点 | 联网 |
+|---|---|---|
+| T1 | 离线解析 .eprj3 → 20 种器件 / 27 位号 | 否 |
+| T2 | 损坏工程 → 可读报错 + 退出码 1 | 否 |
+| T3 | 查价查库存 → 成本报告 + 替代料建议 | 是 |
+| T4 | 不存在的立创编号 → 查无此料 + 退出码 1 | 是 |
+| T5 | 离线 + 空缓存 → 不伪造价格 + 退出码 4 | 否 |
+| T6 | 替代料关键字搜索 | 是 |
+
+## 目录结构
+
+```
+src/
+  main.rs     CLI 入口（clap）与各子命令
+  eprj3.rs    .eprj3 / .esch2 解析 → BOM
+  lcsc.rs     立创商城详情查询 + 缓存 + 阶梯价匹配
+  jlc.rs      嘉立创 SMT 搜索（替代料候选）
+  report.rs   报告数据结构与 Markdown 渲染
+tests/
+  cases/      6 个可运行测试案例（安装步骤 / 运行命令 / 预期结果）
+  run_all.sh  一键跑全部案例
+  cli_test.rs cargo test 集成测试
+  fixtures/   异常夹具（损坏/空工程）
+examples/555呼吸灯-锂电TypeC充电/   真实练习工程（.eprj3）
+docs/         立项书、目标验收表
+```
 
 ## 文档
 
 - [立项书](docs/立项书.md)
 - [目标验收表](docs/目标验收表.md)
-- [测试案例](tests/cases/)
-
-## 示例工程
-
-`examples/555呼吸灯-锂电TypeC充电/` 是用嘉立创EDA专业版 v4.1.148 + easyeda-cli-skill 通过 CLI 生成的练习工程（锂电池供电 555 呼吸灯板，Type-C 充电）。
 
 ## 许可证
 

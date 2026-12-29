@@ -1,0 +1,19 @@
+# 测试案例索引
+
+统一入口（Git Bash / WSL / Linux / macOS）：
+
+```bash
+cargo build --release
+bash tests/run_all.sh
+```
+
+| 编号 | 文件 | 需要联网 | 验证点 |
+|---|---|---|---|
+| T1 | [T1-bom-parse.md](T1-bom-parse.md) | 否 | 离线解析 .eprj3 → 20 种器件 / 27 位号 |
+| T2 | [T2-broken-project.md](T2-broken-project.md) | 否 | 损坏工程 → 可读报错 + 退出码 1 |
+| T3 | [T3-analyze-cost.md](T3-analyze-cost.md) | 是 | 查价查库存 → 成本报告 + 替代料建议 |
+| T4 | [T4-bad-lcsc-code.md](T4-bad-lcsc-code.md) | 是 | 查无此料 → 明确报错 + 退出码 1 |
+| T5 | [T5-offline-no-cache.md](T5-offline-no-cache.md) | 否 | 离线空缓存 → 不伪造价格 + 退出码 4 |
+| T6 | [T6-alternatives-search.md](T6-alternatives-search.md) | 是 | 替代料关键字搜索 |
+
+2026-12-29 实测：`PASS=6 FAIL=0`。
