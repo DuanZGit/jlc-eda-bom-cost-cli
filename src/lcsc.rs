@@ -24,7 +24,7 @@ pub struct PartPrice {
     pub model: String,
     pub brand: String,
     pub package: String,
-    pub stock: i64,
+    pub stock: Option<i64>,
     pub moq: u32,
     pub currency: String,
     pub tiers: Vec<Tier>,
@@ -76,7 +76,11 @@ fn parse_detail(code: &str, body: &serde_json::Value, source: &str) -> Result<Pa
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let stock = r.get("stockNumber").and_then(|v| v.as_i64()).unwrap_or(0);
+    // 接口未返回 stockNumber 时记为 None（库存未知），不能当成 0 库存
+    let stock = r.get("stockNumber").and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+    });
     let moq = r.get("minBuyNumber").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let currency = r
         .get("currencyType")

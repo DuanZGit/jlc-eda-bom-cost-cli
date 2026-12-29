@@ -132,12 +132,12 @@ fn alt_reason(c: &jlc::Candidate, orig_price: Option<f64>, orig_stock: Option<i6
             parts.push("单价持平".to_string());
         }
     }
-    if let Some(os) = orig_stock {
-        if c.stock > os {
+    if let (Some(os), Some(cs)) = (orig_stock, c.stock) {
+        if cs > os {
             parts.push("库存更充足".to_string());
         }
     }
-    if c.stock == 0 {
+    if c.stock == Some(0) {
         parts.push("无库存".to_string());
     }
     if parts.is_empty() {
@@ -272,7 +272,7 @@ fn run() -> Result<ExitCode, String> {
                         line.price_source = pp.source.clone();
                         line.model = pp.model.clone();
                         line.brand = pp.brand.clone();
-                        line.stock = Some(pp.stock);
+                        line.stock = pp.stock;
                         line.moq = Some(pp.moq);
                         line.currency = pp.currency.clone();
                         if let Some((tier, ok)) = lcsc::price_for_qty(&pp.tiers, demand) {
@@ -299,7 +299,7 @@ fn run() -> Result<ExitCode, String> {
                                 Ok(cands) => {
                                     let mut scored: Vec<(u8, f64, &jlc::Candidate, Option<f64>)> = Vec::new();
                                     for c in &cands {
-                                        if c.code.eq_ignore_ascii_case(&code) || c.stock <= 0 {
+                                        if c.code.eq_ignore_ascii_case(&code) || c.stock == Some(0) {
                                             continue;
                                         }
                                         let alt_price = lcsc::price_for_qty(&c.prices, demand).map(|(t, _)| t.price);
@@ -338,6 +338,15 @@ fn run() -> Result<ExitCode, String> {
                 lines.push(line);
             }
 
+            let stock_zero = lines
+                .iter()
+                .filter(|l| l.stock == Some(0) && l.lookup_error.is_none())
+                .count();
+            let stock_unknown = lines
+                .iter()
+                .filter(|l| l.stock.is_none() && l.lookup_error.is_none())
+                .count();
+
             let rpt = AnalyzeReport {
                 project_path: p.project_path.clone(),
                 qty,
@@ -348,6 +357,8 @@ fn run() -> Result<ExitCode, String> {
                 total_cny: total_usd * rate,
                 quoted_lines: quoted,
                 failed_lines: failed,
+                stock_zero_lines: stock_zero,
+                stock_unknown_lines: stock_unknown,
                 warnings,
             };
 
@@ -367,6 +378,12 @@ fn run() -> Result<ExitCode, String> {
                     rpt.total_cny,
                     rpt.failed_lines
                 );
+                if rpt.stock_zero_lines > 0 {
+                    println!("库存为 0 无法直采 {} 种", rpt.stock_zero_lines);
+                }
+                if rpt.stock_unknown_lines > 0 {
+                    println!("接口未返回库存数据 {} 种（未知，未计为 0）", rpt.stock_unknown_lines);
+                }
             } else {
                 println!("{text}");
             }
@@ -388,7 +405,11 @@ fn run() -> Result<ExitCode, String> {
                 } else {
                     println!("立创编号: {}", pp.code);
                     println!("型号: {}  品牌: {}  封装: {}", pp.model, pp.brand, pp.package);
-                    println!("库存: {}  最小起订: {}  币种: {}  来源: {}", pp.stock, pp.moq, pp.currency, pp.source);
+                    let stock_txt = pp
+                        .stock
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "未知（接口未返回）".to_string());
+                    println!("库存: {}  最小起订: {}  币种: {}  来源: {}", stock_txt, pp.moq, pp.currency, pp.source);
                     println!("阶梯价:");
                     for t in &pp.tiers {
                         println!("  >= {:<8}  ${:.4}", t.ladder, t.price);
@@ -415,7 +436,7 @@ fn run() -> Result<ExitCode, String> {
                             c.code,
                             c.model,
                             c.class,
-                            c.stock,
+                            c.stock.map(|v| v.to_string()).unwrap_or_else(|| "未知".to_string()),
                             if p0.is_finite() { format!("{p0:.4}") } else { "-".into() }
                         );
                     }

@@ -7,7 +7,7 @@ pub struct AltSuggestion {
     pub code: String,
     pub model: String,
     pub class: String,
-    pub stock: i64,
+    pub stock: Option<i64>,
     pub price_at_demand: Option<f64>,
     pub reason: String,
 }
@@ -48,6 +48,10 @@ pub struct AnalyzeReport {
     pub total_cny: f64,
     pub quoted_lines: usize,
     pub failed_lines: usize,
+    /// 库存明确为 0 的器件种数（无法直采）
+    pub stock_zero_lines: usize,
+    /// 接口未返回库存数据的器件种数（未知，不计为 0）
+    pub stock_unknown_lines: usize,
     pub warnings: Vec<String>,
 }
 
@@ -98,7 +102,11 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
             .subtotal
             .map(|v| format!("{v:.4}"))
             .unwrap_or_else(|| "-".to_string());
-        let stock = l.stock.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string());
+        let stock = match l.stock {
+            Some(v) => v.to_string(),
+            None if l.lookup_error.is_some() => "-".to_string(),
+            None => "未知".to_string(),
+        };
         s.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             i + 1,
@@ -128,6 +136,10 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
         s.push_str(&format!("| 单套成本（USD） | ${:.4} |\n", r.total_usd / r.qty as f64));
     }
     s.push_str(&format!("| 无报价/查询失败 | {} 种 |\n", r.failed_lines));
+    s.push_str(&format!("| 库存为 0（无法直采） | {} 种 |\n", r.stock_zero_lines));
+    if r.stock_unknown_lines > 0 {
+        s.push_str(&format!("| 库存数据缺失（未知） | {} 种 |\n", r.stock_unknown_lines));
+    }
 
     if r.lines.iter().any(|l| !l.alternatives.is_empty()) {
         s.push_str("\n## 3. 替代料建议\n\n");
@@ -148,7 +160,7 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
                     a.model,
                     if a.class == "base" { "基础库" } else { "扩展库" },
                     a.price_at_demand.map(fmt_price).unwrap_or_else(|| "-".into()),
-                    a.stock,
+                    a.stock.map(|v| v.to_string()).unwrap_or_else(|| "未知".to_string()),
                     a.reason
                 ));
             }
@@ -190,6 +202,14 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
             any = true;
             s.push_str(&format!(
                 "- ⚠️ {}（{}）: 当前库存为 0，需等待补货或换料\n",
+                l.designators.join(","),
+                l.lcsc.clone().unwrap_or_default()
+            ));
+        }
+        if l.stock.is_none() && l.lookup_error.is_none() && l.unit_price.is_some() {
+            any = true;
+            s.push_str(&format!(
+                "- ℹ️ {}（{}）: 接口未返回库存数据，库存未知（未计为 0 库存）\n",
                 l.designators.join(","),
                 l.lcsc.clone().unwrap_or_default()
             ));

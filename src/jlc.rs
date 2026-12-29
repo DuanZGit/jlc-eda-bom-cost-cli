@@ -18,7 +18,7 @@ pub struct Candidate {
     pub model: String,
     pub name: String,
     pub class: String,
-    pub stock: i64,
+    pub stock: Option<i64>,
     pub brand: String,
     pub spec: String,
     pub prices: Vec<Tier>,
@@ -41,7 +41,11 @@ fn parse_candidate(it: &serde_json::Value) -> Option<Candidate> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let stock = it.get("stockCount").and_then(|v| v.as_i64()).unwrap_or(0);
+    // 接口未返回 stockCount 时记为 None（库存未知），不能当成 0 库存
+    let stock = it.get("stockCount").and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+    });
     let brand = it
         .get("componentBrandEn")
         .and_then(|v| v.as_str())
