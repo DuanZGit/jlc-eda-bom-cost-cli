@@ -1,0 +1,96 @@
+{
+  "name": "555呼吸灯-锂电TypeC充电",
+  "owner_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "creator_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "created_at": "2026-12-29 21:22:33",
+  "updated_at": "2026-12-29 21:22:33",
+  "modifier_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "content": "锂电池供电 555 呼吸灯板，Type-C 充电",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "6c142c94681b538b",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "cedb6831a6c455fb": {
+        "uuid": "cedb6831a6c455fb",
+        "title": "555呼吸灯",
+        "zIndex": 2
+      }
+    },
+    "schematics": {
+      "008a133755628fe7": {
+        "uuid": "008a133755628fe7",
+        "name": "555呼吸灯",
+        "board": "cedb6831a6c455fb",
+        "source": "",
+        "version": "1798551295611",
+        "updateTime": 1798551295611
+      }
+    },
+    "sheets": {
+      "e776467d0b5d94f6": {
+        "uuid": "e776467d0b5d94f6",
+        "title": "P1",
+        "schematic_uuid": "008a133755628fe7",
+        "zIndex": 1,
+        "source": "",
+        "version": "1798551175124",
+        "updateTime": 1798551175124
+      }
+    },
+    "pcbs": {
+      "e6611a408ccd3462": {
+        "uuid": "e6611a408ccd3462",
+        "title": "PCB1",
+        "board": "cedb6831a6c455fb",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1798551563754",
+        "updateTime": 1798551563754
+      }
+    },
+    "panels": {
+      "3c543311444da61e": {
+        "uuid": "3c543311444da61e",
+        "title": "Panel1",
+        "zIndex": null
+      }
+    },
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "0819f05c4eef4c71ace90d822a990e87"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "6c142c94681b538b",
+    "settings": {
+      "UNIVERSAL": {
+        "dataType": "UNIVERSAL",
+        "data": {
+          "allowLibRename": true,
+          "defaultNetName": true,
+          "wireMultipleNet": true,
+          "netFlagCrossLayerConnection": true,
+          "netLabelCrossPageConnection": true,
+          "busGenerateNetClass": true,
+          "relevanceDisplayRow": "SINGLE",
+          "relevanceBelongSchPage": "NAME",
+          "relevanceLocation": "ZONE",
+          "multipartCrossLayer": true,
+          "nonElectronicAddIntoBom": false,
+          "nonElectronicUpdatePcb": false
+        }
+      }
+    }
+  }
+}
