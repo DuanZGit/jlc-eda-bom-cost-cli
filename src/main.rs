@@ -13,8 +13,10 @@ mod report;
 
 use clap::{Parser, Subcommand};
 use report::{AltSuggestion, AnalyzeLine, AnalyzeReport};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 #[derive(Parser)]
 #[command(
@@ -146,6 +148,229 @@ fn alt_reason(c: &jlc::Candidate, orig_price: Option<f64>, orig_stock: Option<i6
     parts.join("；")
 }
 
+struct ItemOutcome {
+    line: AnalyzeLine,
+    quoted: bool,
+    failed: bool,
+    warnings: Vec<String>,
+}
+
+/// 封装归一化：去掉非字母数字并转大写，用于比较 footprint 与候选 spec
+fn norm_pkg(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// 封装兼容：归一化后相等或互为子串（如 "SMA(DO-214AC)" 与 "SMA"）；信息缺失时不排除
+fn pkg_compatible(footprint: &str, cand_spec: &str) -> bool {
+    let a = norm_pkg(footprint);
+    let b = norm_pkg(cand_spec);
+    if a.is_empty() || b.is_empty() {
+        return true;
+    }
+    a == b || a.contains(&b) || b.contains(&a)
+}
+
+fn analyze_item(
+    it: &eprj3::BomItem,
+    qty: u32,
+    offline: bool,
+    cache: Option<&Path>,
+    top: usize,
+    no_alternatives: bool,
+) -> ItemOutcome {
+    let demand = (it.quantity as u32) * qty;
+    let mut line = AnalyzeLine {
+        designators: it.designators.clone(),
+        quantity_per_board: it.quantity,
+        demand,
+        value: it.value.clone(),
+        footprint: it.footprint.clone(),
+        lcsc: it.lcsc.clone(),
+        part_name: it.part_name.clone(),
+        jlc_class: it.jlc_class.clone(),
+        model: String::new(),
+        brand: String::new(),
+        stock: None,
+        moq: None,
+        currency: "USD".to_string(),
+        price_source: String::new(),
+        unit_price: None,
+        subtotal: None,
+        tier_ladder: None,
+        below_moq: false,
+        lookup_error: None,
+        alternatives: Vec::new(),
+    };
+    let mut quoted = false;
+    let mut failed = false;
+    let mut warnings = Vec::new();
+
+    let Some(code) = it.lcsc.clone().filter(|c| !c.trim().is_empty()) else {
+        line.lookup_error = Some("无立创编号（Supplier Part 为空），无法查价".to_string());
+        failed = true;
+        return ItemOutcome { line, quoted, failed, warnings };
+    };
+
+    let lookup_res = lcsc::lookup(&code, cache, offline).or_else(|e| {
+        if offline {
+            return Err(e);
+        }
+        // 立创国际站详情接口无此料时，回退到嘉立创 SMT 搜索接口（按编号）
+        match jlc::search(&code, 3) {
+            Ok(list) => match list.into_iter().find(|c| c.code.eq_ignore_ascii_case(&code)) {
+                Some(c) if !c.prices.is_empty() => {
+                    let pp = lcsc::PartPrice {
+                        code: c.code.clone(),
+                        model: c.model.clone(),
+                        brand: c.brand.clone(),
+                        package: c.spec.clone(),
+                        stock: c.stock,
+                        moq: 0,
+                        currency: "USD".to_string(),
+                        tiers: c.prices.clone(),
+                        source: "jlcpcb-search".to_string(),
+                    };
+                    // 回退结果也写缓存，离线模式可复用
+                    if let Some(dir) = cache {
+                        let _ = lcsc::write_cache(dir, &pp);
+                    }
+                    Ok(pp)
+                }
+                _ => Err(e),
+            },
+            Err(_) => Err(e),
+        }
+    });
+
+    match lookup_res {
+        Ok(pp) => {
+            line.price_source = pp.source.clone();
+            line.model = pp.model.clone();
+            line.brand = pp.brand.clone();
+            line.stock = pp.stock;
+            line.moq = Some(pp.moq);
+            line.currency = pp.currency.clone();
+            if let Some((tier, ok)) = lcsc::price_for_qty(&pp.tiers, demand) {
+                let sub = tier.price * demand as f64;
+                line.unit_price = Some(tier.price);
+                line.subtotal = Some(sub);
+                line.tier_ladder = Some(tier.ladder);
+                line.below_moq = !ok || demand < pp.moq;
+                quoted = true;
+            } else {
+                line.lookup_error = Some("无阶梯价".to_string());
+                failed = true;
+            }
+
+            // 替代料（离线模式不联网查询）
+            if !no_alternatives && top > 0 && !offline {
+                let kw = if pp.model.is_empty() {
+                    format!("{} {}", it.value, it.footprint)
+                } else {
+                    pp.model.clone()
+                };
+                match jlc::search(&kw, 12) {
+                    Ok(cands) => {
+                        let mut matched: Vec<(u8, f64, &jlc::Candidate, Option<f64>)> = Vec::new();
+                        let mut mismatch: Vec<(u8, f64, &jlc::Candidate, Option<f64>)> = Vec::new();
+                        for c in &cands {
+                            if c.code.eq_ignore_ascii_case(&code) || c.stock == Some(0) {
+                                continue;
+                            }
+                            let alt_price =
+                                lcsc::price_for_qty(&c.prices, demand).map(|(t, _)| t.price);
+                            let is_base = if c.class.eq_ignore_ascii_case("base") { 0u8 } else { 1u8 };
+                            let pv = alt_price.unwrap_or(f64::INFINITY);
+                            if pkg_compatible(&it.footprint, &c.spec) {
+                                matched.push((is_base, pv, c, alt_price));
+                            } else {
+                                mismatch.push((is_base, pv, c, alt_price));
+                            }
+                        }
+                        // 优先同封装候选；一个都没有时才给出封装不同的候选并明确标注
+                        let use_mismatch = matched.is_empty();
+                        let mut pool = if use_mismatch { mismatch } else { matched };
+                        pool.sort_by(|a, b| {
+                            a.0.cmp(&b.0)
+                                .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                        });
+                        for (_, _, c, alt_price) in pool.into_iter().take(top) {
+                            let mut reason = alt_reason(c, line.unit_price, line.stock, alt_price);
+                            if use_mismatch {
+                                reason = format!(
+                                    "⚠ 封装不同（原 {} / 候选 {}）；{}",
+                                    it.footprint,
+                                    if c.spec.is_empty() { "未知" } else { &c.spec },
+                                    reason
+                                );
+                            }
+                            line.alternatives.push(AltSuggestion {
+                                code: c.code.clone(),
+                                model: c.model.clone(),
+                                spec: c.spec.clone(),
+                                class: c.class.clone(),
+                                stock: c.stock,
+                                price_at_demand: alt_price,
+                                reason,
+                            });
+                        }
+                    }
+                    Err(e) => warnings.push(format!(
+                        "{}: 替代料搜索失败: {e}",
+                        it.designators.join(",")
+                    )),
+                }
+            }
+        }
+        Err(e) => {
+            line.lookup_error = Some(e.message);
+            failed = true;
+        }
+    }
+    ItemOutcome { line, quoted, failed, warnings }
+}
+
+/// 并发查询所有器件（最多 6 个线程），结果保持 BOM 原始顺序
+fn analyze_all(
+    items: &[eprj3::BomItem],
+    qty: u32,
+    offline: bool,
+    cache: Option<&Path>,
+    top: usize,
+    no_alternatives: bool,
+) -> Vec<ItemOutcome> {
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(4)
+        .clamp(1, 6)
+        .min(n);
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<ItemOutcome>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                let out = analyze_item(&items[i], qty, offline, cache, top, no_alternatives);
+                *slots[i].lock().unwrap() = Some(out);
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|m| m.into_inner().unwrap().expect("analyze slot filled"))
+        .collect()
+}
+
 fn run() -> Result<ExitCode, String> {
     let cli = Cli::parse();
     match cli.cmd {
@@ -205,137 +430,24 @@ fn run() -> Result<ExitCode, String> {
         } => {
             let qty = qty.max(1);
             let p = eprj3::parse_project(&path)?;
-            let mut lines: Vec<AnalyzeLine> = Vec::new();
+            let outcomes = analyze_all(&p.items, qty, offline, cache.as_deref(), top, no_alternatives);
+            let mut lines: Vec<AnalyzeLine> = Vec::with_capacity(outcomes.len());
             let mut total_usd = 0.0f64;
             let mut quoted = 0usize;
             let mut failed = 0usize;
             let mut warnings = p.warnings.clone();
-
-            for it in &p.items {
-                let demand = (it.quantity as u32) * qty;
-                let mut line = AnalyzeLine {
-                    designators: it.designators.clone(),
-                    quantity_per_board: it.quantity,
-                    demand,
-                    value: it.value.clone(),
-                    footprint: it.footprint.clone(),
-                    lcsc: it.lcsc.clone(),
-                    part_name: it.part_name.clone(),
-                    jlc_class: it.jlc_class.clone(),
-                    model: String::new(),
-                    brand: String::new(),
-                    stock: None,
-                    moq: None,
-                    currency: "USD".to_string(),
-                    price_source: String::new(),
-                    unit_price: None,
-                    subtotal: None,
-                    tier_ladder: None,
-                    below_moq: false,
-                    lookup_error: None,
-                    alternatives: Vec::new(),
-                };
-
-                let Some(code) = it.lcsc.clone().filter(|c| !c.trim().is_empty()) else {
-                    line.lookup_error = Some("无立创编号（Supplier Part 为空），无法查价".to_string());
-                    failed += 1;
-                    lines.push(line);
-                    continue;
-                };
-
-                let lookup_res = lcsc::lookup(&code, cache.as_deref(), offline).or_else(|e| {
-                    if offline {
-                        return Err(e);
-                    }
-                    // 立创国际站详情接口无此料时，回退到嘉立创 SMT 搜索接口（按编号）
-                    match jlc::search(&code, 3) {
-                        Ok(list) => match list.into_iter().find(|c| c.code.eq_ignore_ascii_case(&code)) {
-                            Some(c) if !c.prices.is_empty() => Ok(lcsc::PartPrice {
-                                code: c.code.clone(),
-                                model: c.model.clone(),
-                                brand: c.brand.clone(),
-                                package: c.spec.clone(),
-                                stock: c.stock,
-                                moq: 0,
-                                currency: "USD".to_string(),
-                                tiers: c.prices.clone(),
-                                source: "jlcpcb-search".to_string(),
-                            }),
-                            _ => Err(e),
-                        },
-                        Err(_) => Err(e),
-                    }
-                });
-
-                match lookup_res {
-                    Ok(pp) => {
-                        line.price_source = pp.source.clone();
-                        line.model = pp.model.clone();
-                        line.brand = pp.brand.clone();
-                        line.stock = pp.stock;
-                        line.moq = Some(pp.moq);
-                        line.currency = pp.currency.clone();
-                        if let Some((tier, ok)) = lcsc::price_for_qty(&pp.tiers, demand) {
-                            let sub = tier.price * demand as f64;
-                            line.unit_price = Some(tier.price);
-                            line.subtotal = Some(sub);
-                            line.tier_ladder = Some(tier.ladder);
-                            line.below_moq = !ok || demand < pp.moq;
-                            total_usd += sub;
-                            quoted += 1;
-                        } else {
-                            line.lookup_error = Some("无阶梯价".to_string());
-                            failed += 1;
-                        }
-
-                        // 替代料
-                        if !no_alternatives && top > 0 {
-                            let kw = if pp.model.is_empty() {
-                                format!("{} {}", it.value, it.footprint)
-                            } else {
-                                pp.model.clone()
-                            };
-                            match jlc::search(&kw, 12) {
-                                Ok(cands) => {
-                                    let mut scored: Vec<(u8, f64, &jlc::Candidate, Option<f64>)> = Vec::new();
-                                    for c in &cands {
-                                        if c.code.eq_ignore_ascii_case(&code) || c.stock == Some(0) {
-                                            continue;
-                                        }
-                                        let alt_price = lcsc::price_for_qty(&c.prices, demand).map(|(t, _)| t.price);
-                                        let is_base = if c.class.eq_ignore_ascii_case("base") { 0u8 } else { 1u8 };
-                                        let pv = alt_price.unwrap_or(f64::INFINITY);
-                                        scored.push((is_base, pv, c, alt_price));
-                                    }
-                                    scored.sort_by(|a, b| {
-                                        a.0.cmp(&b.0)
-                                            .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-                                    });
-                                    for (_, _, c, alt_price) in scored.into_iter().take(top) {
-                                        let reason = alt_reason(c, line.unit_price, line.stock, alt_price);
-                                        line.alternatives.push(AltSuggestion {
-                                            code: c.code.clone(),
-                                            model: c.model.clone(),
-                                            class: c.class.clone(),
-                                            stock: c.stock,
-                                            price_at_demand: alt_price,
-                                            reason,
-                                        });
-                                    }
-                                }
-                                Err(e) => warnings.push(format!(
-                                    "{}: 替代料搜索失败: {e}",
-                                    it.designators.join(",")
-                                )),
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        line.lookup_error = Some(e.message);
-                        failed += 1;
-                    }
+            for out in outcomes {
+                if out.quoted {
+                    quoted += 1;
                 }
-                lines.push(line);
+                if out.failed {
+                    failed += 1;
+                }
+                if let Some(sub) = out.line.subtotal {
+                    total_usd += sub;
+                }
+                warnings.extend(out.warnings);
+                lines.push(out.line);
             }
 
             let stock_zero = lines

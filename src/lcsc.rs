@@ -122,6 +122,14 @@ fn parse_detail(code: &str, body: &serde_json::Value, source: &str) -> Result<Pa
     })
 }
 
+/// 写入缓存（供嘉立创 SMT 搜索回退结果使用，格式为 PartPrice JSON）
+pub fn write_cache(cache_dir: &Path, pp: &PartPrice) -> std::io::Result<()> {
+    fs::create_dir_all(cache_dir)?;
+    let text = serde_json::to_string(pp)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    fs::write(cache_path(cache_dir, &pp.code), text)
+}
+
 /// 查询单个立创编号。`cache_dir` 存在时先读缓存；联网成功后写回缓存。
 pub fn lookup(
     code: &str,
@@ -144,6 +152,16 @@ pub fn lookup(
                     if let Ok(pp) = parse_detail(&code_up, &v, "cache") {
                         return Ok(pp);
                     }
+                }
+                // 回退来源（嘉立创 SMT 搜索）写入的 PartPrice 缓存
+                if let Ok(mut pp) = serde_json::from_str::<PartPrice>(&text) {
+                    if pp.code.is_empty() {
+                        pp.code = code_up.clone();
+                    }
+                    if pp.source.is_empty() {
+                        pp.source = "cache".to_string();
+                    }
+                    return Ok(pp);
                 }
             }
         }

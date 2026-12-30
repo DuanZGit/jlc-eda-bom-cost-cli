@@ -92,6 +92,22 @@ fn parse_candidate(it: &serde_json::Value) -> Option<Candidate> {
 
 /// 按关键字搜索嘉立创 SMT 器件库（用于替代料候选）
 pub fn search(keyword: &str, page_size: u32) -> Result<Vec<Candidate>, String> {
+    let mut last_err = String::new();
+    for attempt in 1..=2 {
+        match search_once(keyword, page_size) {
+            Ok(list) => return Ok(list),
+            Err(e) => {
+                last_err = e;
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn search_once(keyword: &str, page_size: u32) -> Result<Vec<Candidate>, String> {
     let body = serde_json::json!({
         "keyword": keyword,
         "currentPage": 1,

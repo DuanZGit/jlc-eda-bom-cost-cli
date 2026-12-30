@@ -6,6 +6,7 @@ use serde::Serialize;
 pub struct AltSuggestion {
     pub code: String,
     pub model: String,
+    pub spec: String,
     pub class: String,
     pub stock: Option<i64>,
     pub price_at_demand: Option<f64>,
@@ -152,12 +153,13 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
                 l.value,
                 l.footprint
             ));
-            s.push_str("| 候选编号 | 型号 | 库类型 | 需求价(USD) | 库存 | 理由 |\n|---|---|---|---:|---:|---|\n");
+            s.push_str("| 候选编号 | 型号 | 封装 | 库类型 | 需求价(USD) | 库存 | 理由 |\n|---|---|---|---|---:|---:|---|\n");
             for a in &l.alternatives {
                 s.push_str(&format!(
-                    "| {} | {} | {} | {} | {} | {} |\n",
+                    "| {} | {} | {} | {} | {} | {} | {} |\n",
                     a.code,
                     a.model,
+                    if a.spec.is_empty() { "-" } else { &a.spec },
                     if a.class == "base" { "基础库" } else { "扩展库" },
                     a.price_at_demand.map(fmt_price).unwrap_or_else(|| "-".into()),
                     a.stock.map(|v| v.to_string()).unwrap_or_else(|| "未知".to_string()),
