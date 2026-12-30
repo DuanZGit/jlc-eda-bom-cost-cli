@@ -167,6 +167,7 @@ SKILL.md      agent 可调用说明（命令、参数、输出解读）
 - [立项书](docs/立项书.md)
 - [目标验收表](docs/目标验收表.md)
 - [SKILL.md](SKILL.md) — 给 agent 的调用说明（何时用、命令、参数、输出解读）
+- [模型实测记录](docs/模型实测记录.md) — DeepSeek V4.1 Flash 仅凭文档跑通三个场景的实测记录
 
 ## 许可证
 
