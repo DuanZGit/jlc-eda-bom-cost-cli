@@ -129,8 +129,8 @@ jlc-bom-cost alternatives 0402WGF1001TCE --top 3
 
 ```bash
 cargo build --release
-bash tests/run_all.sh      # 2026-12-30 实测 PASS=6 FAIL=0（约 21s）
-cargo test                 # 离线集成测试 5 项
+bash tests/run_all.sh      # 2026-12-30 实测 PASS=6 FAIL=0（约 6s）
+cargo test                 # 19 项：离线集成测试 5 项 + 属性测试 14 项（约 0.2s，不联网）
 ```
 
 | 编号 | 验证点 | 联网 |
@@ -146,18 +146,21 @@ cargo test                 # 离线集成测试 5 项
 
 ```
 src/
-  main.rs     CLI 入口（clap）与各子命令
-  eprj3.rs    .eprj3 / .esch2 解析 → BOM
+  main.rs     CLI 入口（clap）与各子命令输出
+  lib.rs      共享 HTTP Agent（连接复用）与常量
+  analyze.rs  查价/替代料/并发调度/报告组装（纯逻辑，可被属性测试直接调用）
+  eprj3.rs    .eprj3 / .esch2 解析 → BOM 与器件归并
   lcsc.rs     立创商城详情查询 + 缓存 + 阶梯价匹配
   jlc.rs      嘉立创 SMT 搜索（替代料候选）
   report.rs   报告数据结构与 Markdown 渲染
 tests/
   cases/      6 个可运行测试案例（安装步骤 / 运行命令 / 预期结果）
   run_all.sh  一键跑全部案例
-  cli_test.rs cargo test 集成测试
+  cli_test.rs cargo test 集成测试（5 项）
+  properties.rs 属性测试（14 项，固定种子 LCG，无新增依赖）
   fixtures/   异常夹具（损坏/空工程）
 examples/555呼吸灯-锂电TypeC充电/   真实练习工程（.eprj3）
-docs/         立项书、目标验收表
+docs/         立项书、目标验收表、模型实测记录、不变量与属性测试
 SKILL.md      agent 可调用说明（命令、参数、输出解读）
 .github/workflows/  CI 与 Release 三平台二进制构建
 ```
@@ -168,6 +171,13 @@ SKILL.md      agent 可调用说明（命令、参数、输出解读）
 - [目标验收表](docs/目标验收表.md)
 - [SKILL.md](SKILL.md) — 给 agent 的调用说明（何时用、命令、参数、输出解读）
 - [模型实测记录](docs/模型实测记录.md) — DeepSeek V4.1 Flash 仅凭文档跑通三个场景的实测记录
+- [不变量与属性测试](docs/不变量与属性测试.md) — 性能基准与物理下限、历史 bug → 属性测试映射、14 条不变量的证明与反例
+
+## 性能与实现要点
+
+- 并发查价：共享 `ureq::Agent` 复用连接，24 路并发，结果保序。示例工程冷启动完整分析 ~6.5 s（改造前 ~20 s），热缓存离线 0.04 s。
+- 离线路径零网络调用；回退到嘉立创 SMT 搜索的结果同样写缓存。
+- `cargo test` 的 14 项属性测试覆盖历史上修过的全部 bug 与 14 条隐式不变量（库存三态、离线不联网、并发保序、归并守恒、自然排序、封装兼容反例等），详见 [不变量与属性测试](docs/不变量与属性测试.md)。
 
 ## 许可证
 
