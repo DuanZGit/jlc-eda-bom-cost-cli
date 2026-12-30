@@ -40,7 +40,7 @@ echo "$T2" | grep -q "未在工程中找到任何器件" && [ $RC -eq 1 ] \
   && ok "报错可读、退出码 1" || bad "T2 不符合预期 (exit=$RC): $T2"
 
 # ---------- T3: 联网查价 + 成本报告 + 替代料 ----------
-echo "T3 analyze 查价查库存 + 成本报告 + 替代料建议（需要联网，约 1 分钟）"
+echo "T3 analyze 查价查库存 + 成本报告 + 替代料建议（需要联网，约 5–10 秒）"
 T3="$("$BIN" analyze "$PROJ" --qty 10 --cache ./cache --out "$OUT/report.md" 2>&1)"; RC=$?
 echo "$T3" | grep -q "已报价 20/20 种" && grep -q "## 3. 替代料建议" "$OUT/report.md" && grep -q "## 2. 成本汇总" "$OUT/report.md" && [ $RC -eq 0 ] \
   && ok "20/20 有报价，报告含成本汇总与替代料建议 (exit=$RC)" || bad "T3 不符合预期 (exit=$RC): $T3"

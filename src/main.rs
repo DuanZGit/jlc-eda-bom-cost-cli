@@ -137,13 +137,18 @@ fn run() -> Result<ExitCode, String> {
             let outcomes = analyze::analyze_all(&p.items, qty, offline, cache.as_deref(), top, no_alternatives);
             let rpt = analyze::build_report(p.project_path.clone(), qty, rate, outcomes, p.warnings.clone());
             let text = if json { serde_json::to_string_pretty(&rpt).map_err(|e| e.to_string())? } else { report::render_markdown(&rpt) };
-            if write_or_print(&text, out)? {
+            if write_or_print(&text, out.clone())? {
                 println!("已报价 {}/{} 种，合计 ${:.4}（≈ ¥{:.2}），查询失败 {} 种", rpt.quoted_lines, rpt.lines.len(), rpt.total_usd, rpt.total_cny, rpt.failed_lines);
                 if rpt.stock_zero_lines > 0 {
                     println!("库存为 0 无法直采 {} 种", rpt.stock_zero_lines);
                 }
                 if rpt.stock_unknown_lines > 0 {
                     println!("接口未返回库存数据 {} 种（未知，未计为 0）", rpt.stock_unknown_lines);
+                }
+                if !json {
+                    if let Some(o) = &out {
+                        println!("明细与异常原因见报告 {}", o.display());
+                    }
                 }
             } else {
                 println!("{text}");

@@ -527,7 +527,9 @@ fn prop_demand_saturates_and_report_totals_consistent() {
         assert_eq!(rpt.total_cny, rpt.total_usd * 7.2);
         assert!(rpt.stock_zero_lines + rpt.stock_unknown_lines <= n);
         let md = render_markdown(&rpt);
-        assert!(md.contains("## 1. BOM 成本明细") && md.contains("## 4. 异常与提示"));
+        let nums: Vec<usize> = md.lines().filter_map(|l| l.strip_prefix("## ")?.split('.').next()?.parse().ok()).collect();
+        assert_eq!(nums, (1..=nums.len()).collect::<Vec<_>>(), "章节编号应连续无跳号: {nums:?}");
+        assert!(md.contains("## 1. BOM 成本明细"));
     }
 }
 

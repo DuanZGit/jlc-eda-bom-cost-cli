@@ -21,6 +21,7 @@ jlc-bom-cost analyze "examples/555呼吸灯-锂电TypeC充电" --qty 10 --offlin
   ```
   已写入 tests/_out/report_offline.md
   已报价 0/20 种，合计 $0.0000（≈ ¥0.00），查询失败 20 种
+  明细与异常原因见报告 tests/_out/report_offline.md
   ```
 
 - `report_offline.md` 的「异常与提示」中每条都是：

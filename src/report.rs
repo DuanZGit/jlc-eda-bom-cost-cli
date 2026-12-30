@@ -117,8 +117,10 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
         s.push_str(&format!("| 库存数据缺失（未知） | {} 种 |\n", r.stock_unknown_lines));
     }
 
+    let mut sec = 3;
     if r.lines.iter().any(|l| !l.alternatives.is_empty()) {
-        s.push_str("\n## 3. 替代料建议\n\n");
+        s.push_str(&format!("\n## {sec}. 替代料建议\n\n"));
+        sec += 1;
         for l in r.lines.iter().filter(|l| !l.alternatives.is_empty()) {
             s.push_str(&format!(
                 "### {}（{}，{}，{}）\n\n| 候选编号 | 型号 | 封装 | 库类型 | 需求价(USD) | 库存 | 理由 |\n|---|---|---|---|---:|---:|---|\n",
@@ -143,7 +145,7 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
         }
     }
 
-    s.push_str("\n## 4. 异常与提示\n\n");
+    s.push_str(&format!("\n## {sec}. 异常与提示\n\n"));
     let mut any = false;
     for l in &r.lines {
         let (des, code, lcsc) = (l.designators.join(","), l.lcsc.clone().unwrap_or_else(|| "无立创编号".into()), l.lcsc.clone().unwrap_or_default());
