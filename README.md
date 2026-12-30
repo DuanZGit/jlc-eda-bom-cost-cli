@@ -2,6 +2,9 @@
 
 **嘉立创EDA 专业版 BOM 成本与采买分析 CLI**（Rust，单二进制）
 
+[![CI](https://github.com/DuanZGit/jlc-eda-bom-cost-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/DuanZGit/jlc-eda-bom-cost-cli/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/DuanZGit/jlc-eda-bom-cost-cli)](https://github.com/DuanZGit/jlc-eda-bom-cost-cli/releases/latest)
+
 > 参赛：AI 驱动硬件开发工具生态热身赛 · 工具生态赛道
 > 话题：**#嘉立创EDA AI生态热身赛**
 
@@ -20,6 +23,12 @@
 ```
 
 ## 安装
+
+### 方式一：下载预编译二进制（推荐）
+
+到 [Releases](https://github.com/DuanZGit/jlc-eda-bom-cost-cli/releases/latest) 下载对应平台的二进制（Linux x86_64 / Windows x86_64 / macOS arm64），解压后加入 PATH。
+
+### 方式二：从源码编译
 
 1. 安装 Rust 稳定版：<https://rustup.rs>
 2. 编译：
@@ -61,7 +70,7 @@ jlc-bom-cost analyze "examples/555呼吸灯-锂电TypeC充电" --qty 10 --cache 
 ```
 已写入 report.md
 已报价 20/20 种，合计 $9.9020（≈ ¥71.29），查询失败 0 种
-库存为 0 无法直采 9 种（示例数值，随查询时刻变化）
+库存为 0 无法直采 10 种（示例数值，随查询时刻变化）
 ```
 
 `report.md` 结构：BOM 成本明细 → 成本汇总 → 替代料建议 → 异常与提示。
@@ -99,7 +108,8 @@ jlc-bom-cost alternatives 0402WGF1001TCE --top 3
 
 - 阶梯价按**需求数量**取 `ladder <= 需求` 的最大档；低于最低档/起订量时按最低档估算并给出 ⚠️ 提示。
 - 库存为 0、库存未知、查无此料、网络失败都会在「异常与提示」里逐条列出，**不伪造价格**。
-- `--cache <dir>` 保存接口原始响应；`--offline` 只读缓存。
+- `--cache <dir>` 保存接口响应（含回退接口的结果，离线可复现）；`--offline` 只读缓存、不发起任何网络请求，也不查替代料（缓存缺失的器件在「异常与提示」里报错）。
+- 替代料候选优先同封装（封装归一化后相等或互为子串）；没有同封装候选时才给出并标注 `⚠ 封装不同（原 X / 候选 Y）`。
 - 退出码：`0` 正常；`1` 致命错误（路径不存在、工程无器件等）；`4` analyze 完成但有器件查价失败。
 
 ## 币种、汇率与库存口径
@@ -119,7 +129,7 @@ jlc-bom-cost alternatives 0402WGF1001TCE --top 3
 
 ```bash
 cargo build --release
-bash tests/run_all.sh      # 2026-12-29 实测 PASS=6 FAIL=0
+bash tests/run_all.sh      # 2026-12-30 实测 PASS=6 FAIL=0（约 21s）
 cargo test                 # 离线集成测试 5 项
 ```
 
@@ -148,12 +158,15 @@ tests/
   fixtures/   异常夹具（损坏/空工程）
 examples/555呼吸灯-锂电TypeC充电/   真实练习工程（.eprj3）
 docs/         立项书、目标验收表
+SKILL.md      agent 可调用说明（命令、参数、输出解读）
+.github/workflows/  CI 与 Release 三平台二进制构建
 ```
 
 ## 文档
 
 - [立项书](docs/立项书.md)
 - [目标验收表](docs/目标验收表.md)
+- [SKILL.md](SKILL.md) — 给 agent 的调用说明（何时用、命令、参数、输出解读）
 
 ## 许可证
 
