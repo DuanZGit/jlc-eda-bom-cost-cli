@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AltSuggestion {
     pub code: String,
     pub model: String,
@@ -13,7 +13,7 @@ pub struct AltSuggestion {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AnalyzeLine {
     pub designators: Vec<String>,
     pub quantity_per_board: usize,
@@ -38,7 +38,7 @@ pub struct AnalyzeLine {
     pub alternatives: Vec<AltSuggestion>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AnalyzeReport {
     pub project_path: String,
     pub qty: u32,
@@ -56,7 +56,7 @@ pub struct AnalyzeReport {
     pub warnings: Vec<String>,
 }
 
-fn fmt_price(p: f64) -> String {
+pub fn fmt_price(p: f64) -> String {
     if p >= 1.0 {
         format!("{p:.2}")
     } else if p >= 0.01 {
@@ -66,72 +66,47 @@ fn fmt_price(p: f64) -> String {
     }
 }
 
-pub fn fmt_price_pub(p: f64) -> String {
-    fmt_price(p)
-}
-
 pub fn render_markdown(r: &AnalyzeReport) -> String {
     let mut s = String::new();
+    let pos = |v: Option<i64>, err: bool| match v {
+        Some(x) => x.to_string(),
+        None if err => "-".to_string(),
+        None => "未知".to_string(),
+    };
+    let or_dash = |x: &str| if x.is_empty() { "-".to_string() } else { x.to_string() };
     s.push_str("# BOM 成本与采买分析报告\n\n");
-    s.push_str(&format!("- 工程：`{}`\n", r.project_path));
-    s.push_str(&format!("- 采购套数：{}\n", r.qty));
     s.push_str(&format!(
-        "- 器件种类：{} 种 / 位号 {} 个\n",
+        "- 工程：`{}`\n- 采购套数：{}\n- 器件种类：{} 种 / 位号 {} 个\n- 币种：{}（立创商城商品详情接口原币种）；估算汇率 1 USD = {} CNY（`--rate` 可改）\n",
+        r.project_path,
+        r.qty,
         r.lines.len(),
-        r.lines.iter().map(|l| l.quantity_per_board).sum::<usize>()
+        r.lines.iter().map(|l| l.quantity_per_board).sum::<usize>(),
+        r.currency,
+        r.rate
     ));
-    s.push_str(&format!(
-        "- 币种：{}（立创商城商品详情接口原币种）；估算汇率 1 USD = {} CNY（`--rate` 可改）\n",
-        r.currency, r.rate
-    ));
-    s.push_str("\n## 1. BOM 成本明细\n\n");
-    s.push_str("| # | 位号 | 每套 | 需求 | 值 | 封装 | 立创编号 | 型号 | 类型 | 阶梯价(USD) | 小计(USD) | 库存 |\n");
-    s.push_str("|---:|---|---:|---:|---|---|---|---|---|---:|---:|---:|\n");
+    s.push_str("\n## 1. BOM 成本明细\n\n| # | 位号 | 每套 | 需求 | 值 | 封装 | 立创编号 | 型号 | 类型 | 阶梯价(USD) | 小计(USD) | 库存 |\n|---:|---|---:|---:|---|---|---|---|---|---:|---:|---:|\n");
     for (i, l) in r.lines.iter().enumerate() {
-        let des = l.designators.join(", ");
-        let lcsc = l.lcsc.clone().unwrap_or_else(|| "-".to_string());
-        let class = if l.jlc_class.is_empty() {
-            "-".to_string()
-        } else {
-            l.jlc_class.replace(" Part", "")
-        };
-        let unit = l
-            .unit_price
-            .map(fmt_price)
-            .unwrap_or_else(|| "查询失败".to_string());
-        let sub = l
-            .subtotal
-            .map(|v| format!("{v:.4}"))
-            .unwrap_or_else(|| "-".to_string());
-        let stock = match l.stock {
-            Some(v) => v.to_string(),
-            None if l.lookup_error.is_some() => "-".to_string(),
-            None => "未知".to_string(),
-        };
         s.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             i + 1,
-            des,
+            l.designators.join(", "),
             l.quantity_per_board,
             l.demand,
             l.value,
             l.footprint,
-            lcsc,
-            if l.model.is_empty() { "-" } else { &l.model },
-            class,
-            unit,
-            sub,
-            stock
+            l.lcsc.clone().unwrap_or_else(|| "-".into()),
+            or_dash(&l.model),
+            or_dash(&l.jlc_class.replace(" Part", "")),
+            l.unit_price.map(fmt_price).unwrap_or_else(|| "查询失败".into()),
+            l.subtotal.map(|v| format!("{v:.4}")).unwrap_or_else(|| "-".into()),
+            pos(l.stock, l.lookup_error.is_some()),
         ));
     }
 
-    s.push_str("\n## 2. 成本汇总\n\n");
-    s.push_str("| 项目 | 数值 |\n|---|---:|\n");
-    s.push_str(&format!("| 已报价器件 | {} / {} 种 |\n", r.quoted_lines, r.lines.len()));
-    s.push_str(&format!("| 合计（USD） | ${:.4} |\n", r.total_usd));
+    s.push_str("\n## 2. 成本汇总\n\n| 项目 | 数值 |\n|---|---:|\n");
     s.push_str(&format!(
-        "| 合计（CNY 估算，汇率 {}） | ¥{:.2} |\n",
-        r.rate, r.total_cny
+        "| 已报价器件 | {} / {} 种 |\n| 合计（USD） | ${:.4} |\n| 合计（CNY 估算，汇率 {}） | ¥{:.2} |\n",
+        r.quoted_lines, r.lines.len(), r.total_usd, r.rate, r.total_cny
     ));
     if r.qty > 0 {
         s.push_str(&format!("| 单套成本（USD） | ${:.4} |\n", r.total_usd / r.qty as f64));
@@ -145,24 +120,22 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
     if r.lines.iter().any(|l| !l.alternatives.is_empty()) {
         s.push_str("\n## 3. 替代料建议\n\n");
         for l in r.lines.iter().filter(|l| !l.alternatives.is_empty()) {
-            let lcsc = l.lcsc.clone().unwrap_or_default();
             s.push_str(&format!(
-                "### {}（{}，{}，{}）\n\n",
+                "### {}（{}，{}，{}）\n\n| 候选编号 | 型号 | 封装 | 库类型 | 需求价(USD) | 库存 | 理由 |\n|---|---|---|---|---:|---:|---|\n",
                 l.designators.join(","),
-                lcsc,
+                l.lcsc.clone().unwrap_or_default(),
                 l.value,
                 l.footprint
             ));
-            s.push_str("| 候选编号 | 型号 | 封装 | 库类型 | 需求价(USD) | 库存 | 理由 |\n|---|---|---|---|---:|---:|---|\n");
             for a in &l.alternatives {
                 s.push_str(&format!(
                     "| {} | {} | {} | {} | {} | {} | {} |\n",
                     a.code,
                     a.model,
-                    if a.spec.is_empty() { "-" } else { &a.spec },
+                    or_dash(&a.spec),
                     if a.class == "base" { "基础库" } else { "扩展库" },
                     a.price_at_demand.map(fmt_price).unwrap_or_else(|| "-".into()),
-                    a.stock.map(|v| v.to_string()).unwrap_or_else(|| "未知".to_string()),
+                    a.stock.map(|v| v.to_string()).unwrap_or_else(|| "未知".into()),
                     a.reason
                 ));
             }
@@ -173,48 +146,25 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
     s.push_str("\n## 4. 异常与提示\n\n");
     let mut any = false;
     for l in &r.lines {
-        if let Some(e) = &l.lookup_error {
+        let (des, code, lcsc) = (l.designators.join(","), l.lcsc.clone().unwrap_or_else(|| "无立创编号".into()), l.lcsc.clone().unwrap_or_default());
+        let mut note = |t: String| {
             any = true;
-            s.push_str(&format!(
-                "- ❌ {}（{}）: {}\n",
-                l.designators.join(","),
-                l.lcsc.clone().unwrap_or_else(|| "无立创编号".into()),
-                e
-            ));
+            s.push_str(&t);
+        };
+        if let Some(e) = &l.lookup_error {
+            note(format!("- ❌ {}（{}）: {}\n", des, code, e));
         }
         if l.below_moq {
-            any = true;
-            s.push_str(&format!(
-                "- ⚠️ {}（{}）: 需求 {} 低于最小起订量 {}，已按最低阶梯价估算\n",
-                l.designators.join(","),
-                l.lcsc.clone().unwrap_or_default(),
-                l.demand,
-                l.moq.unwrap_or(0)
-            ));
+            note(format!("- ⚠️ {}（{}）: 需求 {} 低于最小起订量 {}，已按最低阶梯价估算\n", des, lcsc, l.demand, l.moq.unwrap_or(0)));
         }
         if l.price_source == "jlcpcb-search" {
-            any = true;
-            s.push_str(&format!(
-                "- ℹ️ {}（{}）: 立创商城详情接口无此料，价格/库存来自嘉立创 SMT 搜索接口\n",
-                l.designators.join(","),
-                l.lcsc.clone().unwrap_or_default()
-            ));
+            note(format!("- ℹ️ {}（{}）: 立创商城详情接口无此料，价格/库存来自嘉立创 SMT 搜索接口\n", des, lcsc));
         }
         if l.stock == Some(0) && l.lookup_error.is_none() {
-            any = true;
-            s.push_str(&format!(
-                "- ⚠️ {}（{}）: 当前库存为 0，需等待补货或换料\n",
-                l.designators.join(","),
-                l.lcsc.clone().unwrap_or_default()
-            ));
+            note(format!("- ⚠️ {}（{}）: 当前库存为 0，需等待补货或换料\n", des, lcsc));
         }
         if l.stock.is_none() && l.lookup_error.is_none() && l.unit_price.is_some() {
-            any = true;
-            s.push_str(&format!(
-                "- ℹ️ {}（{}）: 接口未返回库存数据，库存未知（未计为 0 库存）\n",
-                l.designators.join(","),
-                l.lcsc.clone().unwrap_or_default()
-            ));
+            note(format!("- ℹ️ {}（{}）: 接口未返回库存数据，库存未知（未计为 0 库存）\n", des, lcsc));
         }
     }
     for w in &r.warnings {
