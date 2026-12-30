@@ -121,7 +121,7 @@ jlc-bom-cost alternatives 0402WGF1001TCE --top 3
 
 ## 演示视频
 
-`demo/demo.mp4`（78 秒，终端画面由真实命令输出渲染，无露脸无剪辑）— 时间轴见 [demo/README.md](demo/README.md)。
+`demo/demo.mp4`（85.9 秒，1280×704，漫画风代码生成动画：真实命令与实测数字 + 旁白字幕，无露脸无剪辑）— 时间轴见 [demo/README.md](demo/README.md)。
 
 ## 测试案例
 
