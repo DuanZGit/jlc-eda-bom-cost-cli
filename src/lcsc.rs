@@ -49,16 +49,24 @@ pub fn opt_i64(v: &Value, k: &str) -> Option<i64> {
     v.get(k).and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|t| t.trim().parse().ok())))
 }
 
-/// 解析阶梯价数组：过滤 ladder<=0、非正价、非有限值，按 ladder 升序
+/// 解析阶梯价数组：过滤 ladder<=0、非正价、非有限值，按 ladder 升序。
+/// ladder 接受整数或数字字符串（与 opt_i64 同语义）；超过 u32::MAX 的档位丢弃而非静默截断。
 pub fn parse_tiers(list: Option<&Vec<Value>>, ladder_key: &str) -> Vec<Tier> {
     let mut tiers: Vec<Tier> = list
         .map(|l| {
             l.iter()
                 .filter_map(|t| {
-                    let ladder = t.get(ladder_key)?.as_u64()? as u32;
+                    let lv = t.get(ladder_key)?;
+                    let ladder64 = match lv.as_str() {
+                        Some(s) => s.trim().parse::<u64>().ok()?,
+                        None => lv.as_u64()?,
+                    };
+                    if ladder64 > u32::MAX as u64 {
+                        return None;
+                    }
                     let pv = t.get("productPrice")?;
                     let price = pv.as_str().and_then(|x| x.parse::<f64>().ok()).or_else(|| pv.as_f64())?;
-                    (ladder > 0 && price.is_finite() && price > 0.0).then_some(Tier { ladder, price })
+                    (ladder64 > 0 && price.is_finite() && price > 0.0).then_some(Tier { ladder: ladder64 as u32, price })
                 })
                 .collect()
         })
@@ -68,7 +76,8 @@ pub fn parse_tiers(list: Option<&Vec<Value>>, ladder_key: &str) -> Vec<Tier> {
 }
 
 fn cache_path(dir: &Path, code: &str) -> PathBuf {
-    dir.join(format!("{}.json", code.to_uppercase()))
+    // 读写两侧都归一（去空白 + 大写），保证 write_cache 与 lookup 命中同一文件
+    dir.join(format!("{}.json", code.trim().to_uppercase()))
 }
 
 pub fn parse_detail(code: &str, body: &Value, source: &str) -> Result<PartPrice, LookupError> {
@@ -96,7 +105,8 @@ pub fn parse_detail(code: &str, body: &Value, source: &str) -> Result<PartPrice,
         brand: s(r, "brandNameEn"),
         package: s(r, "encapStandard"),
         stock: opt_i64(r, "stockNumber"),
-        moq: r.get("minBuyNumber").and_then(Value::as_u64).unwrap_or(0) as u32,
+        // minBuyNumber 与 stockNumber 同语义：接受整数或数字字符串；负数钳到 0，超 u32 饱和
+        moq: opt_i64(r, "minBuyNumber").map(|v| v.clamp(0, u32::MAX as i64) as u32).unwrap_or(0),
         currency: r.get("currencyType").and_then(Value::as_str).unwrap_or("USD").into(),
         tiers,
         source: source.into(),

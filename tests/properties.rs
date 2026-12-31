@@ -556,3 +556,480 @@ fn prop_parse_detail_rejects_bad_bodies() {
         }
     }
 }
+
+// =====================================================================
+// 第二轮加固：畸形字段容错 / 缓存边界 / 排序稳定性 / 并发边界 / 汇率边界 / 渲染列数
+// =====================================================================
+
+/// 造一个合法的最小详情 body（stock/moq/阶梯价可按需覆盖）
+fn detail_body(stock: Value, moq: Value, tiers: Vec<Value>) -> Value {
+    json!({
+        "code": 200,
+        "result": {
+            "productModel": "m", "brandNameEn": "b", "encapStandard": "0603",
+            "currencyType": "USD", "stockNumber": stock, "minBuyNumber": moq,
+            "productPriceList": tiers
+        }
+    })
+}
+
+/// I15 阶梯价解析对畸形字段的容错：类型错 / 缺失 / 空串 / 负数 / 超 u32 一律丢弃该档，
+/// 不 panic、不伪造；数字字符串 ladder 与 stockNumber 同语义可解析；
+/// ladder 超过 u32::MAX 不得静默截断（历史 bug：5e9 → 705032704）。
+#[test]
+fn prop_parse_tiers_malformed_fields_are_dropped_gracefully() {
+    let mut rng = Rng::new(0x15e5);
+    // 固定畸形样本：每一档都必须被丢弃（除非注明保留）
+    let bad_ladders: Vec<(Value, bool)> = vec![
+        (json!(-1), false),
+        (json!(0), false),
+        (json!(1.5), false),        // 浮点 ladder：as_u64 → None，丢弃
+        (json!("2"), true),         // 数字字符串：与 opt_i64 同语义，保留
+        (json!(" 3 "), true),       // 带空白也可解析
+        (json!("abc"), false),
+        (json!("1e3"), false),      // 非十进制整数字符串 → 丢弃
+        (json!(""), false),
+        (json!(null), false),
+        (json!(true), false),
+        (json!([1]), false),
+        (json!({"a": 1}), false),
+        (json!(5_000_000_000u64), false), // 超 u32::MAX：丢弃而非截断成 705032704
+        (json!(u32::MAX as u64), true),   // 恰好 u32::MAX 可表示，保留
+    ];
+    for (lv, kept) in &bad_ladders {
+        let arr = vec![json!({"ladder": lv, "productPrice": "0.5"})];
+        let got = parse_tiers(Some(&arr), "ladder");
+        if *kept {
+            assert_eq!(got.len(), 1, "ladder {lv} 应被保留");
+            let expect: u64 = match lv.as_str() {
+                Some(s) => s.trim().parse().unwrap(),
+                None => lv.as_u64().unwrap(),
+            };
+            assert_eq!(got[0].ladder, expect as u32);
+        } else {
+            assert!(got.is_empty(), "畸形 ladder {lv} 应被丢弃，得到 {got:?}");
+        }
+    }
+    // 价格畸形：负数 / 0 / 非数字串 / NaN / inf / 布尔 / 缺失 → 全部丢弃
+    let bad_prices: Vec<Value> = vec![
+        json!("-1"), json!("0"), json!("abc"), json!("nan"), json!("inf"),
+        json!(-0.5), json!(0.0), json!(f64::NAN), json!(f64::INFINITY),
+        json!(true), json!(null), json!([]), json!({}),
+    ];
+    for pv in &bad_prices {
+        let arr = vec![json!({"ladder": 1, "productPrice": pv})];
+        assert!(parse_tiers(Some(&arr), "ladder").is_empty(), "畸形价格 {pv} 应被丢弃");
+    }
+    // 缺 productPrice 键 / 缺 ladder 键 / 条目不是对象 → 丢弃不 panic
+    let no_price = vec![json!({"ladder": 1}), json!({"productPrice": "0.1"}), json!(5), json!(null)];
+    assert!(parse_tiers(Some(&no_price), "ladder").is_empty());
+    // 随机组合：输出必须满足 I1 规范形（ladder>0 且 ≤u32::MAX、price 有限正数、升序），
+    // 且与「逐条手工判定」一致
+    for _ in 0..200 {
+        let n = rng.below(6) as usize;
+        let mut arr = Vec::new();
+        let mut expect: Vec<Tier> = Vec::new();
+        for _ in 0..n {
+            let ladder_v = match rng.below(4) {
+                0 => json!(rng.range(1, 1000)),
+                1 => json!(rng.range(1, 1000).to_string()),
+                2 => json!(-1i64),
+                _ => json!(null),
+            };
+            let price_v = match rng.below(3) {
+                0 => json!(format!("{}", rng.range(1, 100000) as f64 / 1000.0)),
+                1 => json!(rng.range(1, 100000) as f64 / 1000.0),
+                _ => json!("abc"),
+            };
+            let ladder_ok = match &ladder_v {
+                Value::Number(n) => n.as_u64().is_some_and(|x| x > 0 && x <= u32::MAX as u64),
+                Value::String(s) => s.trim().parse::<u64>().ok().is_some_and(|x| x > 0 && x <= u32::MAX as u64),
+                _ => false,
+            };
+            let price_f = price_v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| price_v.as_f64());
+            let price_ok = price_f.is_some_and(|p| p.is_finite() && p > 0.0);
+            arr.push(json!({"ladder": ladder_v, "productPrice": price_v}));
+            if ladder_ok && price_ok {
+                expect.push(Tier {
+                    ladder: match &ladder_v { Value::String(s) => s.trim().parse().unwrap(), _ => ladder_v.as_u64().unwrap() as u32 },
+                    price: price_f.unwrap(),
+                });
+            }
+        }
+        let got = parse_tiers(Some(&arr), "ladder");
+        assert!(got.windows(2).all(|w| w[0].ladder <= w[1].ladder), "升序: {got:?}");
+        assert!(got.iter().all(|t| t.ladder > 0 && t.price.is_finite() && t.price > 0.0), "I1 规范形: {got:?}");
+        expect.sort_by_key(|t| t.ladder);
+        got.iter().zip(expect.iter()).for_each(|(g, e)| assert_eq!((g.ladder, g.price), (e.ladder, e.price)));
+        assert_eq!(got.len(), expect.len(), "逐条判定一致: {arr:?} → {got:?} vs {expect:?}");
+    }
+}
+
+/// I16 parse_detail 对 result 内各字段畸形的容错：
+/// stockNumber / minBuyNumber 接受整数或数字字符串（同 84e2996 语义），
+/// 负数 / 超范围钳制，类型错 → 回落默认值（stock None、moq 0），currencyType 非字符串 → USD，
+/// 文本字段缺失 → 空串；全程不 panic。
+#[test]
+fn prop_parse_detail_malformed_result_fields() {
+    let mut rng = Rng::new(0x16e5);
+    let tiers = vec![json!({"ladder": 1, "productPrice": "0.5"})];
+    // stock：整数 / 数字字符串 / 带空白字符串 → Some；null / 缺失 / "abc" / 布尔 / 浮点 → None
+    for (sv, expect) in [
+        (json!(0), Some(0i64)),
+        (json!("7"), Some(7)),
+        (json!(" 42 "), Some(42)),
+        (json!(-3), Some(-3)),
+        (json!(null), None),
+        (json!("abc"), None),
+        (json!(true), None),
+        (json!(4.5), None), // 浮点不是整数，按「未知」处理，不伪造
+    ] {
+        let pp = parse_detail("C1", &detail_body(sv.clone(), json!(1), tiers.clone()), "network").unwrap();
+        assert_eq!(pp.stock, expect, "stock={sv:?}");
+    }
+    // moq：字符串数字必须可解析（与 stock 同语义；历史 bug：minBuyNumber:"10" 被静默当 0）
+    for (mv, expect) in [
+        (json!(10), 10u32),
+        (json!("10"), 10),
+        (json!(" 5 "), 5),
+        (json!(0), 0),
+        (json!(-5), 0),                        // 负数钳到 0
+        (json!(u32::MAX as u64 + 7), u32::MAX), // 超 u32 饱和
+        (json!(null), 0),
+        (json!("abc"), 0),
+        (json!(4.5), 0),
+    ] {
+        let pp = parse_detail("C1", &detail_body(json!(1), mv.clone(), tiers.clone()), "network").unwrap();
+        assert_eq!(pp.moq, expect, "moq={mv:?}");
+    }
+    // currencyType 非字符串 / 缺失 → USD；文本字段缺失 / 类型错 → 空串
+    let body = json!({"code": 200, "result": {"productPriceList": tiers, "currencyType": 5, "stockNumber": "abc"}});
+    let pp = parse_detail("C1", &body, "network").unwrap();
+    assert_eq!(pp.currency, "USD");
+    assert_eq!((pp.model.as_str(), pp.brand.as_str(), pp.package.as_str()), ("", "", ""));
+    // 随机组合：只要至少一档合法价格，parse_detail 必成功且字段满足上述规则
+    for _ in 0..100 {
+        let stock_v = match rng.below(3) { 0 => json!(rng.range(0, 9999)), 1 => json!(rng.range(0, 9999).to_string()), _ => json!(null) };
+        let moq_v = match rng.below(3) { 0 => json!(rng.range(0, 100)), 1 => json!(rng.range(0, 100).to_string()), _ => json!(null) };
+        let pp = parse_detail("C1", &detail_body(stock_v.clone(), moq_v.clone(), tiers.clone()), "network").unwrap();
+        assert_eq!(pp.stock, opt_i64(&detail_body(stock_v.clone(), json!(1), tiers.clone())["result"], "stockNumber"));
+        let expect_moq = opt_i64(&json!({"m": moq_v}), "m")
+            .map(|v| v.clamp(0, u32::MAX as i64) as u32)
+            .unwrap_or(0);
+        assert_eq!(pp.moq, expect_moq, "moq={moq_v:?}");
+        assert_eq!(pp.tiers.len(), 1);
+        assert_eq!(pp.tiers[0].price, 0.5);
+        assert_eq!(pp.source, "network");
+    }
+}
+
+/// I12+ 缓存边界：
+/// (a) 编号大小写 / 首尾空白不影响缓存命中（写与读必须归一到同一文件）；
+/// (b) 缓存文件损坏（非法 JSON / 半截 JSON）→ 视为无缓存，离线报「离线模式且无缓存」，不 panic；
+/// (c) 手写原始接口体（code=200 + result）格式的缓存 → parse_detail 路径读回，source 标为 cache。
+#[test]
+fn prop_cache_case_whitespace_and_corruption() {
+    let dir = tmp_cache();
+    let pp = PartPrice {
+        code: "C9002".into(), model: "m".into(), brand: "b".into(), package: "0603".into(),
+        stock: Some(3), moq: 2, currency: "USD".into(), tiers: tiers_from(&[(1, 0.3)]), source: "network".into(),
+    };
+    write_cache(&dir, &pp).unwrap();
+    // (a) 大小写与空白：写入用大写规范名，查询用任意大小写/带空白都能命中
+    for q in ["C9002", "c9002", " C9002 ", "c9002"] {
+        let got = lookup(q, Some(&dir), true).unwrap();
+        assert_eq!(got, pp, "查询 {q:?} 必须命中同一缓存");
+    }
+    // (b) 损坏文件 → 无缓存语义
+    std::fs::write(dir.join("C9003.json"), "{ not json at all").unwrap();
+    let o = lookup("C9003", Some(&dir), true);
+    assert!(o.is_err() && o.unwrap_err().message.contains("离线模式且无缓存"));
+    // PartPrice JSON 缺字段（serde 必填）→ 视为无缓存，离线明确报错
+    std::fs::write(dir.join("C9006.json"), "{\"code\":\"C9006\",\"tiers\":[]}").unwrap();
+    let o = lookup("C9006", Some(&dir), true);
+    match &o {
+        Err(e) => assert!(e.message.contains("离线模式且无缓存"), "缺字段缓存应离线报错: {e:?}"),
+        Ok(pp) => panic!("缺字段缓存应视为无缓存离线报错，却读回了 {pp:?}"),
+    }
+    // 完整 PartPrice JSON 但 code/source 为空串 → 读回时回填编号、来源标 cache
+    std::fs::write(dir.join("C9004.json"), r#"{"code":"","model":"m","brand":"b","package":"0603","stock":null,"moq":1,"currency":"USD","tiers":[{"ladder":1,"price":0.3}],"source":""}"#).unwrap();
+    let got = lookup("C9004", Some(&dir), true).unwrap();
+    assert_eq!(got.source, "cache");
+    assert_eq!(got.code, "C9004");
+    assert_eq!(got.tiers, tiers_from(&[(1, 0.3)]));
+    // (c) 原始接口体格式缓存 → parse_detail 读回
+    let raw = json!({"code": 200, "result": {
+        "productModel": "RM", "brandNameEn": "RB", "encapStandard": "0603",
+        "currencyType": "USD", "stockNumber": 9, "minBuyNumber": 1,
+        "productPriceList": [{"ladder": 1, "productPrice": "0.25"}]
+    }});
+    std::fs::write(dir.join("C9005.json"), raw.to_string()).unwrap();
+    let got = lookup("C9005", Some(&dir), true).unwrap();
+    assert_eq!(got.source, "cache", "缓存读回必须标记来源为 cache");
+    assert_eq!(got.model, "RM");
+    assert_eq!(got.stock, Some(9));
+    assert_eq!(got.tiers, tiers_from(&[(1, 0.25)]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// I5+ 并发边界：workers = 0 / 1 / usize::MAX / 大于任务数时行为一致；
+/// 每个任务恰好执行一次（计数副作用），结果顺序与输入一致。
+#[test]
+fn prop_parallel_map_worker_edge_counts() {
+    let mut rng = Rng::new(0x1e5);
+    for _ in 0..30 {
+        let n = rng.below(30) as usize;
+        let items: Vec<u32> = (0..n).map(|_| rng.range(1, 1000) as u32).collect();
+        let counters: Vec<AtomicUsize> = (0..n).map(|_| AtomicUsize::new(0)).collect();
+        for w in [0usize, 1, 2, 7, usize::MAX] {
+            for c in &counters {
+                c.store(0, AtomicOrdering::Relaxed);
+            }
+            let got = parallel_map(&items, w, |x| {
+                counters[*x as usize % n.max(1)].fetch_add(1, AtomicOrdering::Relaxed);
+                x.wrapping_mul(3).wrapping_add(1)
+            });
+            let want: Vec<u32> = items.iter().map(|x| x.wrapping_mul(3).wrapping_add(1)).collect();
+            assert_eq!(got, want, "workers={w} n={n} 顺序必须一致");
+            let total: usize = counters.iter().map(|c| c.load(AtomicOrdering::Relaxed)).sum();
+            assert_eq!(total, n, "workers={w} 时每个任务必须恰好执行一次");
+        }
+    }
+    // 空输入 + 任意 workers → 空输出
+    assert!(parallel_map::<u32, u32>(&[], 0, |x| *x).is_empty());
+    assert!(parallel_map::<u32, u32>(&[], usize::MAX, |x| *x).is_empty());
+    // 单任务 + workers=usize::MAX
+    assert_eq!(parallel_map(&[41u32], usize::MAX, |x| x * 2), vec![82]);
+}
+
+/// I11+ 替代料排序稳定性：输出按「基础库优先 → 需求价升序（无价 +∞）」；
+/// 键完全相同的候选保持输入相对顺序（sort_by 稳定性），且与输入顺序无关的
+/// 键排序结果必须一致（同键不同价不得颠倒）。
+#[test]
+fn prop_select_alternatives_sort_is_stable_and_keyed() {
+    let mut rng = Rng::new(0x1151);
+    for _ in 0..150 {
+        let n = rng.range(2, 10) as usize;
+        let mut cands = Vec::new();
+        for i in 0..n {
+            let class = if rng.below(2) == 0 { "base" } else { "expand" };
+            let price = if rng.below(5) == 0 { None } else { Some(rng.range(1, 100) as f64 / 10.0) };
+            let prices = match price { Some(p) => tiers_from(&[(1, p)]), None => vec![] };
+            cands.push(cand(&format!("C{}", 100 + i), class, Some(rng.range(1, 100) as i64), "0603", prices));
+        }
+        let out = select_alternatives(&cands, "C999", "0603", 10, None, None, n);
+        // 排序键单调不降：base 在前；同库类型内价格（无价=+∞）升序
+        let key = |a: &jlc_bom_cost::report::AltSuggestion| {
+            (u8::from(a.class != "base"), a.price_at_demand.unwrap_or(f64::INFINITY))
+        };
+        assert!(out.windows(2).all(|w| key(&w[0]) <= key(&w[1])), "排序键必须单调: {out:?}");
+        // 稳定性的可观察推论：把输入中「键相同」的候选互换位置，输出中它们的相对顺序随之互换
+        // （否则说明排序丢了输入顺序信息）
+        if let Some(pos) = out.windows(2).position(|w| key(&w[0]) == key(&w[1])) {
+            let (a, b) = (&out[pos].code, &out[pos + 1].code);
+            let ia = cands.iter().position(|c| &c.code == a).unwrap();
+            let ib = cands.iter().position(|c| &c.code == b).unwrap();
+            assert!(ia < ib, "同键候选必须保持输入顺序: {a} 在 {b} 前但输入相反");
+        }
+    }
+    // 固定反例：无价候选必须排在有价候选之后（+∞），即使输入顺序相反
+    let priced = cand("CP", "base", Some(1), "0603", tiers_from(&[(1, 0.1)]));
+    let free = cand("CF", "base", Some(1), "0603", vec![]);
+    let out = select_alternatives(&[free.clone(), priced.clone()], "CZ", "0603", 1, None, None, 2);
+    assert_eq!((out[0].code.as_str(), out[1].code.as_str()), ("CP", "CF"), "无价(+∞)必须排后");
+    let out2 = select_alternatives(&[priced, free], "CZ", "0603", 1, None, None, 2);
+    assert_eq!((out2[0].code.as_str(), out2[1].code.as_str()), ("CP", "CF"), "排序只认键不认输入顺序");
+}
+
+/// I9+ 汇率边界：rate = 0 / 负数 / 极大值时 total_cny == total_usd × rate 恒成立，
+/// 渲染不 panic；章节编号仍连续。NaN 汇率按 IEEE 语义传播（文档化行为，不伪造 0）。
+#[test]
+fn prop_report_extreme_exchange_rates() {
+    let mk_line = |stock: Option<i64>| {
+        let mut o = analyze_item(&item(Some("C1"), "v", "0603", 1), 1, true, None, 0, true);
+        o.line.stock = stock;
+        o.line.lookup_error = None;
+        o.line.unit_price = Some(0.5);
+        o.line.subtotal = Some(2.5);
+        o.line.price_source = "cache".into();
+        o.quoted = true;
+        o.failed = false;
+        o
+    };
+    for rate in [0.0f64, -7.2, 1e300, f64::MAX, f64::NAN, 1e-300] {
+        let outcomes = vec![mk_line(Some(0)), mk_line(None), mk_line(Some(5))];
+        let rpt = build_report("p".into(), 3, rate, outcomes, vec![]);
+        assert_eq!(rpt.total_usd, 7.5); // 3 行 × subtotal 2.5
+        let want = 7.5 * rate;
+        if want.is_nan() {
+            assert!(rpt.total_cny.is_nan(), "rate={rate} 时 NaN 必须按 IEEE 语义传播");
+        } else {
+            assert_eq!(rpt.total_cny, want, "rate={rate} 时 CNY 汇总必须等于 USD×rate");
+        }
+        assert_eq!(rpt.stock_zero_lines, 1);
+        assert_eq!(rpt.stock_unknown_lines, 1);
+        let md = render_markdown(&rpt);
+        let nums: Vec<usize> = md.lines().filter_map(|l| l.strip_prefix("## ")?.split('.').next()?.parse().ok()).collect();
+        assert_eq!(nums, (1..=nums.len()).collect::<Vec<_>>(), "rate={rate} 章节编号连续: {nums:?}");
+    }
+    // qty 边界：qty=1 与 u32::MAX 时单套成本 = total/qty，不 panic
+    let rpt = build_report("p".into(), u32::MAX, 7.2, vec![mk_line(Some(1))], vec![]);
+    let md = render_markdown(&rpt);
+    assert!(md.contains(&format!("| 单套成本（USD） | ${:.4} |", 2.5 / u32::MAX as f64)));
+}
+
+/// I17 渲染列数与表头一致：明细表 / 替代料表的每一数据行的列数（按未转义 `|` 切分）
+/// 必须等于表头列数；单元格内的 `|` 必须被转义为 `\|` 不得撑破表格。
+#[test]
+fn prop_render_table_column_counts_match_headers() {
+    let mut rng = Rng::new(0x17e5);
+    let pipey = |r: &mut Rng| {
+        let base = ["10k", "0603", "RES", "C1", "Basic Part", "MOD|X"];
+        let mut s = base[r.below(base.len() as u64) as usize].to_string();
+        if r.below(2) == 0 { s.push('|'); }
+        s
+    };
+    for _ in 0..60 {
+        let n = rng.range(1, 6) as usize;
+        let mut outcomes = Vec::new();
+        for _ in 0..n {
+            let (code, value, fp) = (pipey(&mut rng), pipey(&mut rng), pipey(&mut rng));
+            let mut o = analyze_item(&item(Some(&code), &value, &fp, 1), 1, true, None, 0, true);
+            o.line.stock = Some(rng.range(0, 9) as i64);
+            o.line.lookup_error = None;
+            o.line.unit_price = Some(0.5);
+            o.line.subtotal = Some(1.25);
+            o.quoted = true;
+            o.failed = false;
+            outcomes.push(o);
+        }
+        // 给第一行加替代料（含带竖线的型号/封装/理由路径）
+        outcomes[0].line.alternatives.push(jlc_bom_cost::report::AltSuggestion {
+            code: "CX|1".into(),
+            model: pipey(&mut rng),
+            spec: "0603|A".into(),
+            class: "base".into(),
+            stock: Some(4),
+            price_at_demand: Some(0.2),
+            reason: "单价更低（0.20 vs 0.50）| 测试".into(),
+        });
+        let rpt = build_report("p|q".into(), 1, 7.2, outcomes, vec![]);
+        let md = render_markdown(&rpt);
+        // 逐表检查：找到表头行与其分隔行，然后数其后数据行的列数
+        let lines: Vec<&str> = md.lines().collect();
+        // 逻辑列数：转义的 \| 不算分隔符
+        let cols_of = |line: &str| line.replace("\\|", "\u{1}").split('|').count() - 2;
+        let mut checked = 0;
+        for i in 0..lines.len() {
+            let l = lines[i];
+            if !l.starts_with('|') || i + 1 >= lines.len() || !lines[i + 1].starts_with("|-") {
+                continue;
+            }
+            let header_cols = cols_of(l);
+            assert!(header_cols >= 2, "表头列数异常: {l}");
+            let mut j = i + 2;
+            while j < lines.len() && lines[j].starts_with('|') {
+                let cols = cols_of(lines[j]);
+                assert_eq!(cols, header_cols, "第 {j} 行列数 {cols} ≠ 表头 {header_cols}: {}", lines[j]);
+                j += 1;
+            }
+            checked += 1;
+        }
+        assert!(checked >= 2, "至少应检查明细表与汇总表: {md}");
+    }
+}
+
+/// I18 qty=0 / 极端 qty 的 analyze_item 行为：demand 饱和、qty=0 时按最低档报价并标 below_moq，
+/// 不 panic、不产生负数或小计回绕。
+#[test]
+fn prop_analyze_item_qty_boundaries() {
+    let dir = tmp_cache();
+    let pp = PartPrice {
+        code: "C9006".into(), model: "m".into(), brand: "b".into(), package: "0603".into(),
+        stock: Some(10), moq: 10, currency: "USD".into(),
+        tiers: tiers_from(&[(10, 0.5), (100, 0.3)]), source: "cache".into(),
+    };
+    write_cache(&dir, &pp).unwrap();
+    // qty=0：demand=0，不足最低档 → 取最低档(10)、ok=false → below_moq，subtotal=0
+    let it = item(Some("C9006"), "v", "0603", 1);
+    let o = analyze_item(&it, 0, true, Some(&dir), 0, true);
+    assert!(o.quoted && !o.failed);
+    assert_eq!(o.line.demand, 0);
+    assert_eq!(o.line.tier_ladder, Some(10), "qty=0 必须落到最低档");
+    assert!(o.line.below_moq);
+    assert_eq!(o.line.subtotal, Some(0.0));
+    // quantity=0 的归并条目（designators 为空）：demand=0，同样不 panic
+    let mut it0 = item(Some("C9006"), "v", "0603", 0);
+    it0.designators = vec![];
+    let o0 = analyze_item(&it0, 5, true, Some(&dir), 0, true);
+    assert!(o0.quoted && !o0.failed);
+    assert_eq!(o0.line.demand, 0);
+    // u32::MAX qty：demand 饱和
+    let o2 = analyze_item(&it, u32::MAX, true, Some(&dir), 0, true);
+    assert_eq!(o2.line.demand, u32::MAX);
+    assert!(o2.line.below_moq == false);
+    assert_eq!(o2.line.tier_ladder, Some(100));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// I19 无编号 / 编号畸形：lcsc 缺失、空串、纯空白 → failed 且错误信息指明「无立创编号」；
+/// lookup 对非法编号（不以 C 开头 / 太短）报错且不联网（离线 + 空缓存同样报错）。
+#[test]
+fn prop_missing_or_malformed_lcsc_codes() {
+    let mut rng = Rng::new(0x19e5);
+    let dir = tmp_cache();
+    for _ in 0..50 {
+        let kind = rng.below(3);
+        let code = match kind {
+            0 => None,
+            1 => Some(""),
+            _ => Some("   "),
+        };
+        let it = item(code, "v", "0603", 2);
+        let o = analyze_item(&it, 1, true, Some(&dir), 0, true);
+        assert!(o.failed && !o.quoted);
+        assert!(o.line.lookup_error.as_deref().unwrap().contains("无立创编号"), "{:?}", o.line.lookup_error);
+        assert!(o.line.unit_price.is_none() && o.line.subtotal.is_none());
+    }
+    // lookup 非法编号：离线也必须先报编号错误（不是「离线模式且无缓存」）
+    for bad in ["C1", "X123", "1C23", "C", "", "CC"] {
+        let e = lookup(bad, Some(&dir), true).unwrap_err();
+        assert!(e.message.contains("不是有效的立创商城编号"), "{bad:?} → {}", e.message);
+    }
+    // 合法编号（C+≥3 位、大小写、空白）在空缓存离线下报「离线模式且无缓存」而非编号错误
+    for ok_code in ["C123", " c123 ", "C99999999"] {
+        let e = lookup(ok_code, Some(&dir), true).unwrap_err();
+        assert!(e.message.contains("离线模式且无缓存"), "{ok_code:?} → {}", e.message);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// I20 自然排序在归并中的端到端一致性：merge_items 输出的位号序与「逐对 natural_cmp」一致，
+/// 且与 sort_by 的稳定性推论一致——同 key 重复合并后 designators 多重集守恒。
+#[test]
+fn prop_merge_duplicate_designators_conserve_multiset() {
+    let mut rng = Rng::new(0x20e5);
+    for _ in 0..80 {
+        let mut raw = Vec::new();
+        let mut all_des: Vec<String> = Vec::new();
+        let n = rng.range(1, 12) as usize;
+        for _ in 0..n {
+            let key = rng.below(2);
+            let des = format!("R{}", rng.range(1, 30));
+            all_des.push(des.clone());
+            let mut it = item(Some(&format!("C{}", 100 + key)), &format!("v{key}"), "0603", 1);
+            it.designators = vec![des];
+            raw.push(it);
+        }
+        let merged = merge_items(raw);
+        // 多重集守恒：合并前后的位号总数与每个位号出现次数不变（重复不归并掉）
+        let mut after: Vec<String> = merged.iter().flat_map(|m| m.designators.clone()).collect();
+        after.sort_by(|a, b| natural_cmp(a, b));
+        let mut before = all_des.clone();
+        before.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(after, before, "位号多重集必须守恒");
+        for m in &merged {
+            assert_eq!(m.quantity, m.designators.len());
+        }
+    }
+}

@@ -66,6 +66,11 @@ pub fn fmt_price(p: f64) -> String {
     }
 }
 
+/// 表格单元格转义：内容里的 `|` 转成 `\|`，不得撞破列数
+fn cell(x: &str) -> String {
+    if x.contains('|') { x.replace('|', "\\|") } else { x.to_string() }
+}
+
 pub fn render_markdown(r: &AnalyzeReport) -> String {
     let mut s = String::new();
     let pos = |v: Option<i64>, err: bool| match v {
@@ -89,14 +94,14 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
         s.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             i + 1,
-            l.designators.join(", "),
+            cell(&l.designators.join(", ")),
             l.quantity_per_board,
             l.demand,
-            l.value,
-            l.footprint,
-            l.lcsc.clone().unwrap_or_else(|| "-".into()),
-            or_dash(&l.model),
-            or_dash(&l.jlc_class.replace(" Part", "")),
+            cell(&l.value),
+            cell(&l.footprint),
+            cell(&l.lcsc.clone().unwrap_or_else(|| "-".into())),
+            cell(&or_dash(&l.model)),
+            cell(&or_dash(&l.jlc_class.replace(" Part", ""))),
             l.unit_price.map(fmt_price).unwrap_or_else(|| "查询失败".into()),
             l.subtotal.map(|v| format!("{v:.4}")).unwrap_or_else(|| "-".into()),
             pos(l.stock, l.lookup_error.is_some()),
@@ -132,13 +137,13 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
             for a in &l.alternatives {
                 s.push_str(&format!(
                     "| {} | {} | {} | {} | {} | {} | {} |\n",
-                    a.code,
-                    a.model,
-                    or_dash(&a.spec),
+                    cell(&a.code),
+                    cell(&a.model),
+                    cell(&or_dash(&a.spec)),
                     if a.class == "base" { "基础库" } else { "扩展库" },
                     a.price_at_demand.map(fmt_price).unwrap_or_else(|| "-".into()),
                     a.stock.map(|v| v.to_string()).unwrap_or_else(|| "未知".into()),
-                    a.reason
+                    cell(&a.reason)
                 ));
             }
             s.push('\n');
