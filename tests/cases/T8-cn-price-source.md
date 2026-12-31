@@ -29,3 +29,13 @@ jlc-bom-cost analyze --csv tests/fixtures/cn_prices.csv \
 - **T8b**：退出码 `0`；JSON 中 `"currency": "CNY"`、`"price_source": "szlcsc-search"`；缓存文件 `cache_cn/C7593.cn.json` 存在——命名规则 `<CODE大写>.cn.json`，与国际站缓存 `<CODE>.json` 互不覆盖。2026-12-31 实测：C7593 ¥0.6755（库存约 17.7 万）、C25744 ¥0.0039（库存约 1120 万，随时刻波动，测试不断言精确库存）。
 - **回退路径**：C15415 国内站未精确收录（国内搜索是模糊匹配，k=C15415 会命中型号 C1541 的 C21142206，程序按 `productCode` 精确匹配判「国内未收录」）→ 回退国际站链（立创详情 `result:null` → 嘉立创 SMT 搜索兜底），该行 `price_source` 不再是 `szlcsc-search`，退出码 0 或 4 均算通过。
 - 对照：同一编号默认 `--price-source lcsc` 时全走国际站（USD），行为与 T3 一致，不受本用例影响。
+
+## WAF 风控降级（2026-12-31 增）
+
+so.szlcsc.com 在阿里云 WAF 后面：共享出口 IP 被风控时返回 JS 挑战页（无 `__NEXT_DATA__`），程序无 JS 引擎，判 BadPage 后回退国际站链（USD 报价）。run_all.sh 的 T8b 先用与程序同款 UA 探测一次：
+
+- 命中挑战页 → T8b 降级为断言回退链仍工作（退出码 + 国际站缓存写入）；CNY 直报语义本轮由 T8a 离线缓存覆盖；
+- 正常页 → 按上文完整断言（szlcsc-search + CNY + `.cn.json`）；
+- 探测失败（空响应）→ 按正常处理走完整断言，让真实网络故障暴露。
+
+WAF 解除后 T8b 自动恢复完整断言，无需改测试。

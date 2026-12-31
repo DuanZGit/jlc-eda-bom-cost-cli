@@ -219,10 +219,18 @@ pub fn analyze_item_src(
                 line.lookup_error = Some("无阶梯价".into());
                 failed = true;
             }
-            if !no_alternatives && top > 0 && !offline {
-                match jlc::search(&kw, 12) {
-                    Ok(cands) => {
+            if !no_alternatives && top > 0 {
+                // 替代料搜索走缓存（{CODE}.alt.json）：在线命中不发请求、未命中查后写缓存；
+                // 离线有缓存读缓存，无缓存静默缺节（不联网、不伪造、不刷警告）
+                match jlc::search_cached(&kw, &code, cache, offline) {
+                    Ok((cands, from_cache)) => {
                         line.alternatives = select_alternatives(&cands, &code, &it.footprint, demand, line.unit_price, line.stock, top);
+                        if from_cache {
+                            // 来源标注走 reason 字段（report.rs 不动）：缓存命中的候选在理由前缀「缓存；」
+                            for a in &mut line.alternatives {
+                                a.reason = format!("缓存；{}", a.reason);
+                            }
+                        }
                     }
                     Err(e) => warnings.push(format!("{}: 替代料搜索失败: {e}", it.designators.join(","))),
                 }
