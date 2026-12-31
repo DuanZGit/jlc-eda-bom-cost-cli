@@ -1297,14 +1297,14 @@ fn f4_render_deterministic_and_loose_newline() {
         let md = render_markdown(&rpt);
         let md2 = render_markdown(&rpt.clone());
         assert_eq!(md, md2, "round {round} 渲染不确定");
-        // 每个非空单元格的转义后内容必须出现在输出里（\n 原样保留、| 转义）
+        // 每个非空单元格的内容必须出现在输出里（cell() 语义：\n/\r → 空格、| 转义）
         for l in &rpt.lines {
             for cellv in std::iter::once(&l.value).chain(l.alternatives.iter().map(|a| &a.spec)) {
                 if cellv.is_empty() {
                     continue;
                 }
-                let escaped = cellv.replace('|', "\\|");
-                assert!(md.contains(&escaped) || md.contains(cellv), "round {round} 单元格内容丢失: {cellv:?}");
+                let escaped = cellv.replace(['\n', '\r'], " ").replace('|', "\\|");
+                assert!(md.contains(&escaped), "round {round} 单元格内容丢失: {cellv:?}");
             }
         }
         // 严格列数不变量在「无换行文本」下成立（与 f4_render_column_counts_hostile_text 一致），
@@ -1351,11 +1351,11 @@ fn f4_render_deterministic_and_loose_newline() {
     }
 }
 
-/// 已记录未修 bug：cell() 只转义 `|`，单元格内 \n 会把一个逻辑行撕成多个物理行，
-/// 破坏「数据行列数 == 表头列数」。此处钉住当前行为；若 src 修复（如 \n → 空格/<br>），
-/// 本测试会失败，届时应更新断言为修复后的行为。
+/// 已修复 bug 的回归钉住（原 f4_known_bug_newline_in_cell_breaks_table）：
+/// cell() 现在把单元格内 \n/\r 换成空格、`|` 转义，含换行的单元格不再把
+/// 一个逻辑行撕成多个物理行：数据行单物理行且列数 == 表头列数（12）。
 #[test]
-fn f4_known_bug_newline_in_cell_breaks_table() {
+fn f4_newline_in_cell_does_not_break_table() {
     let mut o = analyze_item(&item(vec!["R1".into()], 1, "v", "0603", Some("C1")), 1, true, None, 0, true);
     o.line.value = "10k\nX".into();
     o.line.unit_price = Some(0.5);
@@ -1366,11 +1366,13 @@ fn f4_known_bug_newline_in_cell_breaks_table() {
     o.failed = false;
     let rpt = build_report("p".into(), 1, 7.2, vec![o], vec![]);
     let md = render_markdown(&rpt);
-    // 找到明细表数据行（以 "| 1 |" 开头），其首个物理行列数必 < 12（被 \n 撕开）
+    // 明细表数据行（以 "| 1 |" 开头）必须是单物理行且列数 == 表头列数 12
     let row = md.lines().find(|l| l.starts_with("| 1 |")).expect("明细行存在");
     let cols = cols_of(row);
-    assert!(cols < 12, "未修 bug 钉住失败：value 含 \\n 但行未被撕开（cols={cols}），src 可能已修复 cell() 换行处理");
-    // 且撕裂出的续行不以 | 开头（内容行）
+    assert_eq!(cols, 12, "value 含 \\n 仍撕表/列数错: {row:?}\n完整输出:\n{md}");
+    // 换行内容以空格形式保留（"10k\nX" → "10k X"），不丢内容
+    assert!(row.contains("10k X"), "换行替换后内容丢失: {row:?}");
+    // 撕表时的续行不再出现：数据行下一物理行已退出表格（空行）
     let after = md.lines().skip_while(|l| l.starts_with("| 1 |")).nth(1).unwrap_or("");
     assert!(!after.starts_with('|'), "续行异常: {after:?}");
 }

@@ -69,9 +69,13 @@ pub fn fmt_price(p: f64) -> String {
     }
 }
 
-/// 表格单元格转义：内容里的 `|` 转成 `\|`，不得撞破列数
+/// 表格单元格转义：内容里的 `|` 转成 `\|`、`\n`/`\r` 换成空格，不得撞破列数。
+/// 换行取空格而非 `<br>`：本报告是纯文本 Markdown，下游按物理行 `|` 切列
+/// （fuzz/properties 列数不变量、grep/diff 类消费者都不渲染 HTML），
+/// 空格保证「一个逻辑行 == 一个物理行」；`<br>` 会污染纯文本输出。
 fn cell(x: &str) -> String {
-    if x.contains('|') { x.replace('|', "\\|") } else { x.to_string() }
+    let t = x.replace(['\n', '\r'], " ");
+    if t.contains('|') { t.replace('|', "\\|") } else { t }
 }
 
 pub fn render_markdown(r: &AnalyzeReport) -> String {
