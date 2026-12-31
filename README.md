@@ -213,7 +213,7 @@ SKILL.md      agent 可调用说明（命令、参数、输出解读）
 - [立项书](docs/立项书.md)
 - [目标验收表](docs/目标验收表.md)
 - [SKILL.md](SKILL.md) — 给 agent 的调用说明（何时用、命令、参数、输出解读）
-- [模型实测记录](docs/模型实测记录.md) — DeepSeek V4.1 Flash、Hy4.1 Flash、Kimi K3.2 Flash 仅凭文档跑通三个场景的实测记录
+- [模型实测记录](docs/模型实测记录.md) — DeepSeek V4.1 Flash、Hy4.1 Flash、Kimi K3.2 Flash、Qwen4 35B-A3B（本地）仅凭文档跑通三个场景的实测记录
 - [不变量与属性测试](docs/不变量与属性测试.md) — 性能基准与物理下限、历史 bug → 属性测试映射、20 条不变量的证明与反例
 
 ## 性能与实现要点
