@@ -156,7 +156,7 @@ R1,1,10KΩ,0402,C25744,Chip Resistor 10K
 
 ## 演示视频
 
-`demo/demo.mp4`（85.9 秒，1280×704，漫画风代码生成动画：真实命令与实测数字 + 旁白字幕，无露脸无剪辑）— 时间轴见 [demo/README.md](demo/README.md)。
+`demo/demo.mp4`（86.8 秒，1280×704，漫画风代码生成动画：真实命令与实测数字 + 旁白字幕，无露脸无剪辑）— 时间轴见 [demo/README.md](demo/README.md)。
 
 B 站发布：https://www.bilibili.com/video/BV1ed2Cz2E1g/ （标题与简介均保留话题 `#嘉立创EDA AI生态热身赛`）
 

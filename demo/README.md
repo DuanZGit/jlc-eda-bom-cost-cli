@@ -1,6 +1,6 @@
 # 演示视频
 
-- 文件：`demo/demo.mp4`（1280×704，85.9 秒，24fps，H.264 + AAC，无露脸无剪辑）
+- 文件：`demo/demo.mp4`（1280×704，86.8 秒，24fps，H.264 + AAC，无露脸无剪辑）
 - 风格：漫画风代码生成动画（Ben-Day 网点、粗黑描边、旁白 + 字幕 + BGM）
 - 话题：**#嘉立创EDA AI生态热身赛**（片头右下、片尾话题条均有；B 站发布时标题/简介同样保留）
 - 发布平台：B 站 https://www.bilibili.com/video/BV1ed2Cz2E1g/ （标题与简介均保留话题 `#嘉立创EDA AI生态热身赛`）
@@ -15,7 +15,7 @@
 | 00:26 | 亮点 1 · 算成本 | `analyze --qty 10 --cache ./cache`；进度从 0/20 走到 20/20；四张数字卡：20/20、$9.9020、≈ ¥71.29、库存为 0 无法直采 10 种 |
 | 00:43 | 亮点 2 · 替代料 | C4（0805）→ CL21A226MPQNNNE（0805）同封装 ✓；D1（SMA）→ SS34（SMA）✓；⚠ 封装不同只在同封装候选为空时给出 |
 | 00:55 | 亮点 3 · 离线与异常 | .cache/ 落盘 20 个 json；`--offline` 0.03s 只读缓存 20/20；离线无缓存 → 退出码 4 + 逐条「离线模式且无缓存」，绝不编造价格 |
-| 01:11 | 收尾 | SKILL.md → DeepSeek V4.1 Flash 只看文档跑通 3 场景；测试 6/6 PASS、cargo test 5 passed；MIT 开源；GitHub 仓库 |
+| 01:11 | 收尾 | SKILL.md → 四家模型只看文档跑通 3 场景（DeepSeek / Hy4.1 / Kimi / Qwen4）；案例 9/9 PASS、run_all 12/12、cargo test 57；MIT 开源；v0.2.0；GitHub 仓库 |
 
 ## 数字来源（均为本仓库实测，可复跑）
 
@@ -23,8 +23,8 @@
 - 20/20、$9.9020（≈ ¥71.29，汇率 7.2）、库存为 0 无法直采 10 种：`analyze --qty 10 --cache ./cache`
 - 0.03s 离线：有缓存时 `--offline`
 - 退出码 4：`--offline` + 空缓存目录
-- 6/6 测试：`bash tests/run_all.sh`；5 passed：`cargo test`
-- DeepSeek V4.1 Flash 实测：[docs/模型实测记录.md](../docs/模型实测记录.md)
+- 9/9 案例、12/12 检查：`bash tests/run_all.sh`；57 passed：`cargo test`
+- 四家模型实测：[docs/模型实测记录.md](../docs/模型实测记录.md)
 
 ## 重新生成
 
