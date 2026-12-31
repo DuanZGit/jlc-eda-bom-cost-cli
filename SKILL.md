@@ -71,4 +71,4 @@ jlc-bom-cost alternatives 0402WGF1001TCE --top 3
 - 示例工程：`examples/555呼吸灯-锂电TypeC充电/`，可先跑 `bom` 验证安装。
 - 国内站 szlcsc.com 价格接口 405 未接入；人民币金额只是汇率估算，对照国内价请以立创商城下单页为准。
 - 替代料只是候选建议，最终选型要核对规格书（耐压、精度、封装焊盘）。
-- 测试：`cargo test`（离线 19 项）；`bash tests/run_all.sh`（6 个案例，其中 T3/T4/T6 需联网）。
+- 测试：`cargo test` 全量（离线，2026-12-31 实测 57 项）；`bash tests/run_all.sh`（T1–T9 共 12 项检查，其中 T3/T6/T8b/T9c 需联网）。

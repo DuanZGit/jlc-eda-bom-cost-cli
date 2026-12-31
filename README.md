@@ -162,12 +162,12 @@ B 站发布：https://www.bilibili.com/video/BV1ed2Cz2E1g/ （标题与简介均
 
 ## 测试案例
 
-详见 [tests/cases/README.md](tests/cases/README.md)（8 个案例，每个含安装步骤、运行命令、预期结果）。
+详见 [tests/cases/README.md](tests/cases/README.md)（9 个案例，每个含安装步骤、运行命令、预期结果）。
 
 ```bash
 cargo build --release
-bash tests/run_all.sh      # 2026-12-31 实测 PASS=9 FAIL=0（约 25s，T3/T6/T8b 需联网）
-cargo test                 # 45 项：单元测试 16 项（csv/lcsc 9 + 国内站 szlcsc 7）+ 离线集成测试 5 项 + 属性测试 24 项（约 0.2s，不联网）
+bash tests/run_all.sh      # 2026-12-31 实测 PASS=12 FAIL=0（约 40s，T3/T6/T8b/T9c 需联网）
+cargo test                 # 57 项：单元测试 16 项（csv/lcsc 9 + 国内站 szlcsc 7）+ 离线集成测试 5 项 + 模糊测试 8 项 + 属性测试 28 项（约 0.2s，不联网）
 ```
 
 | 编号 | 验证点 | 联网 |
@@ -179,6 +179,8 @@ cargo test                 # 45 项：单元测试 16 项（csv/lcsc 9 + 国内�
 | T5 | 离线 + 空缓存 → 不伪造价格 + 退出码 4 | 否 |
 | T6 | 替代料关键字搜索 | 是 |
 | T7 | CSV 输入 BOM（--csv，合并位号 + 带引号字段） | 否 |
+| T8 | 国内价源 cn：CNY 直报 + `.cn.json` 缓存 + 未收录回退国际站 | T8a 否 / T8b 是 |
+| T9 | 替代料缓存 `.alt.json`：离线读缓存出节 / 无缓存静默缺节 / 在线写双缓存 | T9a/T9b 否 / T9c 是 |
 
 ## 目录结构
 
@@ -194,10 +196,11 @@ src/
   jlc.rs      嘉立创 SMT 搜索（替代料候选）
   report.rs   报告数据结构与 Markdown 渲染
 tests/
-  cases/      8 个可运行测试案例（安装步骤 / 运行命令 / 预期结果）
+  cases/      9 个可运行测试案例（安装步骤 / 运行命令 / 预期结果）
   run_all.sh  一键跑全部案例
   cli_test.rs cargo test 集成测试（5 项）
-  properties.rs 属性测试（24 项，固定种子 LCG，无新增依赖）
+  fuzz.rs     模糊测试（8 项，随机输入）
+  properties.rs 属性测试（28 项，固定种子 LCG，无新增依赖）
   fixtures/   测试夹具（损坏/空工程 / sample.csv / cn_prices.csv）
 examples/555呼吸灯-锂电TypeC充电/   真实练习工程（.eprj3）
 docs/         立项书、目标验收表、模型实测记录、不变量与属性测试、国内价源摸底
@@ -211,13 +214,13 @@ SKILL.md      agent 可调用说明（命令、参数、输出解读）
 - [目标验收表](docs/目标验收表.md)
 - [SKILL.md](SKILL.md) — 给 agent 的调用说明（何时用、命令、参数、输出解读）
 - [模型实测记录](docs/模型实测记录.md) — DeepSeek V4.1 Flash、Hy4.1 Flash、Kimi K3.2 Flash 仅凭文档跑通三个场景的实测记录
-- [不变量与属性测试](docs/不变量与属性测试.md) — 性能基准与物理下限、历史 bug → 属性测试映射、14 条不变量的证明与反例
+- [不变量与属性测试](docs/不变量与属性测试.md) — 性能基准与物理下限、历史 bug → 属性测试映射、20 条不变量的证明与反例
 
 ## 性能与实现要点
 
 - 并发查价：共享 `ureq::Agent` 复用连接，24 路并发，结果保序。示例工程冷启动完整分析 ~6.5 s（改造前 ~20 s），热缓存离线 0.04 s。
 - 离线路径零网络调用；回退到嘉立创 SMT 搜索的结果同样写缓存。
-- `cargo test` 的 14 项属性测试覆盖历史上修过的全部 bug 与 14 条隐式不变量（库存三态、离线不联网、并发保序、归并守恒、自然排序、封装兼容反例等），详见 [不变量与属性测试](docs/不变量与属性测试.md)。
+- `cargo test` 的 28 项属性测试与 8 项模糊测试覆盖历史上修过的全部 bug 与 20 条隐式不变量（库存三态、离线不联网、并发保序、归并守恒、自然排序、封装兼容反例、表格防撕等），详见 [不变量与属性测试](docs/不变量与属性测试.md)。
 - 可重复基准与基线数据：`bash tests/bench.sh`（6 场景各 3 次取中位数），结果与瓶颈分析见 [性能基线](docs/性能基线.md)。
 
 ## 许可证
