@@ -1,6 +1,6 @@
 [package]
 name = "jlc-bom-cost"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "嘉立创EDA 专业版 .eprj3 BOM 成本与采买分析 CLI"
 license = "MIT"
