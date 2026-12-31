@@ -6,6 +6,7 @@ pub mod eprj3;
 pub mod jlc;
 pub mod lcsc;
 pub mod report;
+pub mod szlcsc;
 
 use std::sync::OnceLock;
 use std::time::Duration;

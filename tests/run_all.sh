@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # jlc-bom-cost 可运行测试案例统一入口（Git Bash / WSL / Linux / macOS）
 # 用法： bash tests/run_all.sh
-# 依赖：已 cargo build --release（或 debug）。T3/T6 需要联网，T1/T2/T4/T5/T7 离线可跑。
+# 依赖：已 cargo build --release（或 debug）。T3/T6/T8b 需要联网，T1/T2/T4/T5/T7/T8a 离线可跑。
 
 set -u
 cd "$(dirname "$0")/.."
@@ -69,6 +69,33 @@ echo "T7 CSV 输入 → 离线解析 BOM（--csv，含多器件合并位号与�
 T7="$("$BIN" bom --csv tests/fixtures/sample.csv 2>&1)"; RC=$?
 echo "$T7" | grep -q "器件种类 5" && echo "$T7" | grep -q "位号 8" && echo "$T7" | grep -q "C1,C2,C3" && echo "$T7" | grep -q "R1,R2" && echo "$T7" | grep -q "C15415" && [ $RC -eq 0 ] \
   && ok "CSV 5 种器件 / 8 位号，合并位号行正确 (exit=$RC)" || bad "T7 输出不符合预期 (exit=$RC): $T7"
+
+# ---------- T8a: 国内价源 --price-source cn（离线缓存，CNY 直报） ----------
+echo "T8a 国内价源离线缓存 → CNY 直报、不经汇率折算（无需联网）"
+rm -rf "$OUT/cn_cache"; mkdir -p "$OUT/cn_cache"
+cat > "$OUT/cn_cache/C7593.cn.json" <<'EOF'
+{"code":"C7593","model":"NE555DR","brand":"TI(德州仪器)","package":"SOIC-8","stock":100000,"moq":1,"currency":"CNY","tiers":[{"ladder":1,"price":0.6755},{"ladder":10,"price":0.5403}],"source":"szlcsc-search"}
+EOF
+cat > "$OUT/cn_cache/C25744.cn.json" <<'EOF'
+{"code":"C25744","model":"0402WGF1002TCE","brand":"UNI-ROYAL(厚声)","package":"0402","stock":500000,"moq":10,"currency":"CNY","tiers":[{"ladder":10,"price":0.0039}],"source":"szlcsc-search"}
+EOF
+T8A="$("$BIN" analyze --csv tests/fixtures/cn_prices.csv --price-source cn --offline --cache "$OUT/cn_cache" --no-alternatives --out "$OUT/report_cn_offline.md" 2>&1)"; RC=$?
+grep -q "币种：CNY（立创商城国内站 szlcsc.com 原币" "$OUT/report_cn_offline.md" \
+  && grep -q "| 合计（CNY，国内站原币） | ¥0.71 |" "$OUT/report_cn_offline.md" \
+  && grep -q "¥0.6755" "$OUT/report_cn_offline.md" \
+  && ! grep -q "(USD)" "$OUT/report_cn_offline.md" && [ $RC -eq 0 ] \
+  && ok "CNY 直报合计 ¥0.71（0.6755 + 10×0.0039），无 (USD) 标注 (exit=$RC)" || bad "T8a 不符合预期 (exit=$RC): $T8A"
+
+# ---------- T8b: 国内价源 --price-source cn（联网：国内直报 + 未收录回退） ----------
+echo "T8b 国内价源联网 → szlcsc.com CNY 报价 + 国内未收录回退国际站链（需要联网，约 10–20 秒）"
+rm -rf "$OUT/cache_cn"
+T8B="$("$BIN" analyze --csv tests/fixtures/cn_prices.csv --price-source cn --cache "$OUT/cache_cn" --no-alternatives --json 2>&1)"; RC=$?
+printf 'designator,quantity,value,footprint,lcsc,name\nC1,1,10uF,0603,C15415,10uF\n' > "$OUT/fb.csv"
+T8F="$("$BIN" analyze --csv "$OUT/fb.csv" --price-source cn --cache "$OUT/cache_cn" --no-alternatives --json 2>&1)"; RC2=$?
+echo "$T8B" | grep -q '"price_source": "szlcsc-search"' && echo "$T8B" | grep -q '"currency": "CNY"' && [ $RC -eq 0 ] \
+  && [ -f "$OUT/cache_cn/C7593.cn.json" ] \
+  && ! echo "$T8F" | grep -q 'szlcsc-search' && { [ $RC2 -eq 0 ] || [ $RC2 -eq 4 ]; } \
+  && ok "国内 CNY 报价 + 写入 .cn.json 缓存；C15415 国内未收录→回退国际站链 (exit=$RC/$RC2)" || bad "T8b 不符合预期 (exit=$RC/$RC2)"
 
 echo
 echo "结果: PASS=$PASS FAIL=$FAIL"

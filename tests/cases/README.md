@@ -16,5 +16,6 @@ bash tests/run_all.sh
 | T5 | [T5-offline-no-cache.md](T5-offline-no-cache.md) | 否 | 离线空缓存 → 不伪造价格 + 退出码 4 |
 | T6 | [T6-alternatives-search.md](T6-alternatives-search.md) | 是 | 替代料关键字搜索 |
 | T7 | [T7-csv-input.md](T7-csv-input.md) | 否 | CSV 输入 BOM（--csv，合并位号 + 带引号字段） |
+| T8 | [T8-cn-price-source.md](T8-cn-price-source.md) | T8a 否 / T8b 是 | 国内价源 cn：CNY 原币直报 + `.cn.json` 缓存 + 国内未收录回退国际站 |
 
-2026-12-31 实测：`PASS=7 FAIL=0`。
+2026-12-31 实测：`PASS=9 FAIL=0`。

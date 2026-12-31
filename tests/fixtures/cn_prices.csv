@@ -1,0 +1,3 @@
+designator,quantity,value,footprint,lcsc,name
+U1,1,NE555,SOIC-8,C7593,NE555DR Timer
+R1,10,10K,0402,C25744,Chip Resistor 10K

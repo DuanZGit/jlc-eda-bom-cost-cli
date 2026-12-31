@@ -55,6 +55,10 @@ enum Cmd {
         /// 不查询替代料
         #[arg(long)]
         no_alternatives: bool,
+        /// 价格来源：lcsc=立创国际站 wmsc.lcsc.com（USD，默认）；
+        /// cn=立创国内站 szlcsc.com（CNY，查不到时回退国际站链）
+        #[arg(long, value_parser = ["lcsc", "cn"], default_value = "lcsc")]
+        price_source: String,
         /// 输出 JSON（默认输出 Markdown）
         #[arg(long)]
         json: bool,
@@ -178,17 +182,21 @@ fn run() -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Analyze { path, csv, qty, rate, cache, offline, top, no_alternatives, json, out } => {
+        Cmd::Analyze { path, csv, qty, rate, cache, offline, top, no_alternatives, price_source, json, out } => {
             let qty = qty.max(1);
             let p = match load_bom(path, csv) {
                 Ok(p) => p,
                 Err(code) => return Ok(code),
             };
-            let outcomes = analyze::analyze_all(&p.items, qty, offline, cache.as_deref(), top, no_alternatives);
+            let outcomes = analyze::analyze_all(&p.items, qty, offline, cache.as_deref(), top, no_alternatives, &price_source);
             let rpt = analyze::build_report(p.project_path.clone(), qty, rate, outcomes, p.warnings.clone());
             let text = if json { serde_json::to_string_pretty(&rpt).map_err(|e| e.to_string())? } else { report::render_markdown(&rpt) };
             if write_or_print(&text, out.clone())? {
-                println!("已报价 {}/{} 种，合计 ${:.4}（≈ ¥{:.2}），查询失败 {} 种", rpt.quoted_lines, rpt.lines.len(), rpt.total_usd, rpt.total_cny, rpt.failed_lines);
+                match rpt.currency.as_str() {
+                    "CNY" => println!("已报价 {}/{} 种，合计 ¥{:.2}（国内站 CNY 原币），查询失败 {} 种", rpt.quoted_lines, rpt.lines.len(), rpt.total_cny, rpt.failed_lines),
+                    "USD+CNY" => println!("已报价 {}/{} 种，合计 ¥{:.2}（国内站 CNY ¥{:.2} + 国际折算 ¥{:.2}），查询失败 {} 种", rpt.quoted_lines, rpt.lines.len(), rpt.total_cny, rpt.total_cny_native, rpt.total_usd * rpt.rate, rpt.failed_lines),
+                    _ => println!("已报价 {}/{} 种，合计 ${:.4}（≈ ¥{:.2}），查询失败 {} 种", rpt.quoted_lines, rpt.lines.len(), rpt.total_usd, rpt.total_cny, rpt.failed_lines),
+                }
                 if rpt.stock_zero_lines > 0 {
                     println!("库存为 0 无法直采 {} 种", rpt.stock_zero_lines);
                 }

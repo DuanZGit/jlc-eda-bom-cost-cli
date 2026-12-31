@@ -22,6 +22,8 @@
                     report.md（人读） + report.json（机读）
 ```
 
+价格源可选：`--price-source lcsc`（默认，国际站 wmsc.lcsc.com，USD）/ `cn`（国内站 szlcsc.com，CNY 原币，国内未收录时回退国际站链），口径见下文「币种、汇率与库存口径」节。
+
 ## 安装
 
 ### 方式一：下载预编译二进制（推荐）
@@ -75,7 +77,15 @@ jlc-bom-cost analyze "examples/555呼吸灯-锂电TypeC充电" --qty 10 --cache 
 ```
 
 `report.md` 结构：BOM 成本明细 → 成本汇总 → 替代料建议 → 异常与提示（无替代料时第 3 节省略，后续章节自动连续编号）。
-常用参数：`--qty`（采购套数）、`--rate`（USD→CNY 估算汇率，默认 7.2）、`--offline`（只读缓存）、`--top`（每器件候选数）、`--no-alternatives`、`--json`。
+常用参数：`--qty`（采购套数）、`--rate`（USD→CNY 估算汇率，默认 7.2，仅对 USD 行生效）、`--offline`（只读缓存）、`--top`（每器件候选数）、`--no-alternatives`、`--json`、`--price-source`（价格源 `lcsc` 默认国际站 USD / `cn` 国内站 CNY 原币，国内未收录回退国际站链）。
+
+国内价源示例（对照国内价用，人民币原币、不经汇率折算）：
+
+```bash
+jlc-bom-cost analyze "examples/555呼吸灯-锂电TypeC充电" --qty 10 --price-source cn --cache ./cache --out report_cn.md
+```
+
+cn 模式下每行「币种」列显示实际来源币种：国内站行为 CNY 原币（`--rate` 不生效），回退到国际站的行仍为 USD（按 `--rate` 折算）；汇总分「国内 CNY 原币」与「国际折算」两部分。国内站缓存文件名带 `.cn` 后缀（如 `C7593.cn.json`），与国际站缓存互不覆盖。
 
 ### 3) 查单个编号
 
@@ -127,8 +137,9 @@ R1,1,10KΩ,0402,C25744,Chip Resistor 10K
 | 数据 | 接口 | 说明 |
 |---|---|---|
 | 价格/库存 | `https://wmsc.lcsc.com/ftps/wm/product/detail?productCode=C…` | 立创商城（国际站）商品详情，USD 计价；有 20s 超时、3 次重试 |
+| 价格/库存（国内，`--price-source cn`） | `https://so.szlcsc.com/global.html?k=C…` | 立创商城国内站搜索页（服务端渲染），CNY 计价；搜索结果按 `productCode` 精确匹配（搜索本身是模糊的）；有 20s 超时、3 次重试 |
 | 替代料 | `https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList` | 嘉立创 SMT 器件搜索（POST） |
-| 回退 | 立创详情返回 `result:null` 时，按编号在嘉立创 SMT 搜索里查 | 报告中标注“价格来自嘉立创 SMT 搜索接口” |
+| 回退 | 立创详情返回 `result:null` 时，按编号在嘉立创 SMT 搜索里查；`--price-source cn` 且国内站未精确收录时同样回退这条国际站链 | 报告中标注“价格来自嘉立创 SMT 搜索接口” |
 
 - 阶梯价按**需求数量**取 `ladder <= 需求` 的最大档；低于最低档/起订量时按最低档估算并给出 ⚠️ 提示。
 - 库存为 0、库存未知、查无此料、网络失败都会在报告文件的「异常与提示」节里逐条列出，**不伪造价格**（stdout 打印汇总行并提示报告文件路径，逐条原因见报告文件）。
@@ -138,8 +149,8 @@ R1,1,10KΩ,0402,C25744,Chip Resistor 10K
 
 ## 币种、汇率与库存口径
 
-- **币种**：立创商城商品详情接口（`wmsc.lcsc.com`）以 USD 计价。报告中的「合计（CNY 估算）」按 `--rate`（默认 7.2）换算，只是估算，不含税费与运费，不是国内实时成交价。
-- **国内价来源现状**：国内站 szlcsc.com 的价格接口目前返回 405（被风控拦截），暂未接入；所以报告中的人民币金额是汇率估算值。对照国内价请以立创商城下单页面为准。
+- **币种（默认国际站源 `--price-source lcsc`）**：立创商城商品详情接口（`wmsc.lcsc.com`）以 USD 计价。报告中的「合计（CNY 估算）」按 `--rate`（默认 7.2）换算，只是估算，不含税费与运费，不是国内实时成交价。
+- **国内价源（已接入，`--price-source cn`）**：主价走国内站 szlcsc.com 的 CNY 原币（搜索页服务端渲染接口，按编号精确匹配；接口摸底记录见 [docs/国内价源摸底.md](docs/国内价源摸底.md)）；国内未收录的编号回退国际站链（立创详情 → 嘉立创 SMT 搜索），回退行仍为 USD、按 `--rate` 折算。cn 模式报告中每行显示实际币种，汇总分「国内 CNY 原币」与「国际折算」两部分，CNY 部分不受 `--rate` 影响。默认 `lcsc` 行为不变。
 - **库存为 0 与库存未知分开统计**：接口明确返回库存为 0 的器件记为 `0`，成本汇总单列「库存为 0（无法直采）N 种」；接口未返回库存字段时记为「未知」，汇总单列「库存数据缺失（未知）N 种」，**不会当成 0 库存**。
 - **两个接口库存口径可能不同**：立创详情接口的 `stockNumber` 与嘉立创 SMT 搜索的 `stockCount` 不是同一数据源（例：C144039 详情接口返回 0，SMT 搜索返回 8）。每行的价格/库存来源见「异常与提示」。
 
@@ -151,12 +162,12 @@ B 站发布：https://www.bilibili.com/video/BV1ed2Cz2E1g/ （标题与简介均
 
 ## 测试案例
 
-详见 [tests/cases/README.md](tests/cases/README.md)（7 个案例，每个含安装步骤、运行命令、预期结果）。
+详见 [tests/cases/README.md](tests/cases/README.md)（8 个案例，每个含安装步骤、运行命令、预期结果）。
 
 ```bash
 cargo build --release
-bash tests/run_all.sh      # 2026-12-31 实测 PASS=7 FAIL=0（约 6s）
-cargo test                 # 38 项：csv 单元测试 9 项 + 离线集成测试 5 项 + 属性测试 24 项（约 0.2s，不联网）
+bash tests/run_all.sh      # 2026-12-31 实测 PASS=9 FAIL=0（约 25s，T3/T6/T8b 需联网）
+cargo test                 # 45 项：单元测试 16 项（csv/lcsc 9 + 国内站 szlcsc 7）+ 离线集成测试 5 项 + 属性测试 24 项（约 0.2s，不联网）
 ```
 
 | 编号 | 验证点 | 联网 |
@@ -178,17 +189,18 @@ src/
   analyze.rs  查价/替代料/并发调度/报告组装（纯逻辑，可被属性测试直接调用）
   eprj3.rs    .eprj3 / .esch2 解析 → BOM 与器件归并
   csv.rs      CSV BOM 解析（RFC 4180 引号字段 → BomItem，--csv 输入源）
-  lcsc.rs     立创商城详情查询 + 缓存 + 阶梯价匹配
+  lcsc.rs     立创商城（国际站）详情查询 + 缓存 + 阶梯价匹配
+  szlcsc.rs   国内站 szlcsc.com 搜索查询 + 缓存（.cn.json）+ 阶梯价匹配
   jlc.rs      嘉立创 SMT 搜索（替代料候选）
   report.rs   报告数据结构与 Markdown 渲染
 tests/
-  cases/      7 个可运行测试案例（安装步骤 / 运行命令 / 预期结果）
+  cases/      8 个可运行测试案例（安装步骤 / 运行命令 / 预期结果）
   run_all.sh  一键跑全部案例
   cli_test.rs cargo test 集成测试（5 项）
   properties.rs 属性测试（24 项，固定种子 LCG，无新增依赖）
-  fixtures/   测试夹具（损坏/空工程 / sample.csv）
+  fixtures/   测试夹具（损坏/空工程 / sample.csv / cn_prices.csv）
 examples/555呼吸灯-锂电TypeC充电/   真实练习工程（.eprj3）
-docs/         立项书、目标验收表、模型实测记录、不变量与属性测试
+docs/         立项书、目标验收表、模型实测记录、不变量与属性测试、国内价源摸底
 SKILL.md      agent 可调用说明（命令、参数、输出解读）
 .github/workflows/  CI 与 Release 三平台二进制构建
 ```
@@ -206,6 +218,7 @@ SKILL.md      agent 可调用说明（命令、参数、输出解读）
 - 并发查价：共享 `ureq::Agent` 复用连接，24 路并发，结果保序。示例工程冷启动完整分析 ~6.5 s（改造前 ~20 s），热缓存离线 0.04 s。
 - 离线路径零网络调用；回退到嘉立创 SMT 搜索的结果同样写缓存。
 - `cargo test` 的 14 项属性测试覆盖历史上修过的全部 bug 与 14 条隐式不变量（库存三态、离线不联网、并发保序、归并守恒、自然排序、封装兼容反例等），详见 [不变量与属性测试](docs/不变量与属性测试.md)。
+- 可重复基准与基线数据：`bash tests/bench.sh`（6 场景各 3 次取中位数），结果与瓶颈分析见 [性能基线](docs/性能基线.md)。
 
 ## 许可证
 

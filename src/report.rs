@@ -43,9 +43,12 @@ pub struct AnalyzeReport {
     pub project_path: String,
     pub qty: u32,
     pub rate: f64,
+    /// "USD" / "CNY" / "USD+CNY"（按已报价行的币种得出）
     pub currency: String,
     pub lines: Vec<AnalyzeLine>,
     pub total_usd: f64,
+    /// 国内站 CNY 原币小计合计（不经汇率折算）
+    pub total_cny_native: f64,
     pub total_cny: f64,
     pub quoted_lines: usize,
     pub failed_lines: usize,
@@ -79,17 +82,42 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
         None => "未知".to_string(),
     };
     let or_dash = |x: &str| if x.is_empty() { "-".to_string() } else { x.to_string() };
+    let pure_usd = r.currency == "USD";
+    // 含 CNY 行时表头去 (USD) 标注、单元格带币种前缀，避免 CNY 价格被误读为 USD
+    let sym = |l: &AnalyzeLine| if l.currency.eq_ignore_ascii_case("CNY") { "¥" } else { "$" };
+    let price_cell = |l: &AnalyzeLine| match l.unit_price {
+        None => "查询失败".to_string(),
+        Some(p) if pure_usd => fmt_price(p),
+        Some(p) => format!("{}{}", sym(l), fmt_price(p)),
+    };
+    let sub_cell = |l: &AnalyzeLine| match l.subtotal {
+        None => "-".to_string(),
+        Some(v) if pure_usd => format!("{v:.4}"),
+        Some(v) => format!("{}{v:.4}", sym(l)),
+    };
     s.push_str("# BOM 成本与采买分析报告\n\n");
     s.push_str(&format!(
-        "- 工程：`{}`\n- 采购套数：{}\n- 器件种类：{} 种 / 位号 {} 个\n- 币种：{}（立创商城商品详情接口原币种）；估算汇率 1 USD = {} CNY（`--rate` 可改）\n",
+        "- 工程：`{}`\n- 采购套数：{}\n- 器件种类：{} 种 / 位号 {} 个\n",
         r.project_path,
         r.qty,
         r.lines.len(),
-        r.lines.iter().map(|l| l.quantity_per_board).sum::<usize>(),
-        r.currency,
-        r.rate
+        r.lines.iter().map(|l| l.quantity_per_board).sum::<usize>()
     ));
-    s.push_str("\n## 1. BOM 成本明细\n\n| # | 位号 | 每套 | 需求 | 值 | 封装 | 立创编号 | 型号 | 类型 | 阶梯价(USD) | 小计(USD) | 库存 |\n|---:|---|---:|---:|---|---|---|---|---|---:|---:|---:|\n");
+    match r.currency.as_str() {
+        "CNY" => s.push_str("- 币种：CNY（立创商城国内站 szlcsc.com 原币，`--price-source cn`）\n"),
+        "USD+CNY" => s.push_str(&format!(
+            "- 币种：USD+CNY 混合（国内站 szlcsc.com 报价为 CNY 原币，未收录时回退国际站为 USD）；USD 部分按估算汇率 1 USD = {} CNY 折算（`--rate` 可改）\n",
+            r.rate
+        )),
+        _ => s.push_str(&format!(
+            "- 币种：{}（立创商城商品详情接口原币种）；估算汇率 1 USD = {} CNY（`--rate` 可改）\n",
+            r.currency, r.rate
+        )),
+    }
+    let (h_price, h_sub) = if pure_usd { ("阶梯价(USD)", "小计(USD)") } else { ("阶梯价", "小计") };
+    s.push_str(&format!(
+        "\n## 1. BOM 成本明细\n\n| # | 位号 | 每套 | 需求 | 值 | 封装 | 立创编号 | 型号 | 类型 | {h_price} | {h_sub} | 库存 |\n|---:|---|---:|---:|---|---|---|---|---|---:|---:|---:|\n"
+    ));
     for (i, l) in r.lines.iter().enumerate() {
         s.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
@@ -102,19 +130,41 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
             cell(&l.lcsc.clone().unwrap_or_else(|| "-".into())),
             cell(&or_dash(&l.model)),
             cell(&or_dash(&l.jlc_class.replace(" Part", ""))),
-            l.unit_price.map(fmt_price).unwrap_or_else(|| "查询失败".into()),
-            l.subtotal.map(|v| format!("{v:.4}")).unwrap_or_else(|| "-".into()),
+            price_cell(l),
+            sub_cell(l),
             pos(l.stock, l.lookup_error.is_some()),
         ));
     }
 
     s.push_str("\n## 2. 成本汇总\n\n| 项目 | 数值 |\n|---|---:|\n");
-    s.push_str(&format!(
-        "| 已报价器件 | {} / {} 种 |\n| 合计（USD） | ${:.4} |\n| 合计（CNY 估算，汇率 {}） | ¥{:.2} |\n",
-        r.quoted_lines, r.lines.len(), r.total_usd, r.rate, r.total_cny
-    ));
-    if r.qty > 0 {
-        s.push_str(&format!("| 单套成本（USD） | ${:.4} |\n", r.total_usd / r.qty as f64));
+    match r.currency.as_str() {
+        "CNY" => {
+            s.push_str(&format!(
+                "| 已报价器件 | {} / {} 种 |\n| 合计（CNY，国内站原币） | ¥{:.2} |\n",
+                r.quoted_lines, r.lines.len(), r.total_cny
+            ));
+            if r.qty > 0 {
+                s.push_str(&format!("| 单套成本（CNY） | ¥{:.4} |\n", r.total_cny / r.qty as f64));
+            }
+        }
+        "USD+CNY" => {
+            s.push_str(&format!(
+                "| 已报价器件 | {} / {} 种 |\n| 小计（USD 部分） | ${:.4} |\n| USD 部分折 CNY（汇率 {}） | ¥{:.2} |\n| 小计（国内站 CNY 部分） | ¥{:.2} |\n| 合计（CNY） | ¥{:.2} |\n",
+                r.quoted_lines, r.lines.len(), r.total_usd, r.rate, r.total_usd * r.rate, r.total_cny_native, r.total_cny
+            ));
+            if r.qty > 0 {
+                s.push_str(&format!("| 单套成本（CNY） | ¥{:.4} |\n", r.total_cny / r.qty as f64));
+            }
+        }
+        _ => {
+            s.push_str(&format!(
+                "| 已报价器件 | {} / {} 种 |\n| 合计（USD） | ${:.4} |\n| 合计（CNY 估算，汇率 {}） | ¥{:.2} |\n",
+                r.quoted_lines, r.lines.len(), r.total_usd, r.rate, r.total_cny
+            ));
+            if r.qty > 0 {
+                s.push_str(&format!("| 单套成本（USD） | ${:.4} |\n", r.total_usd / r.qty as f64));
+            }
+        }
     }
     s.push_str(&format!("| 无报价/查询失败 | {} 种 |\n", r.failed_lines));
     s.push_str(&format!("| 库存为 0（无法直采） | {} 种 |\n", r.stock_zero_lines));
