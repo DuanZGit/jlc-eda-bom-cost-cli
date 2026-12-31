@@ -2,11 +2,12 @@
 
 use jlc_bom_cost::analyze::{
     analyze_item, build_report, norm_pkg, parallel_map, pkg_compatible, select_alternatives,
+    ItemOutcome,
 };
 use jlc_bom_cost::eprj3::{merge_items, natural_cmp, BomItem};
 use jlc_bom_cost::jlc::Candidate;
 use jlc_bom_cost::lcsc::{opt_i64, parse_detail, parse_tiers, price_for_qty, lookup, write_cache, PartPrice, Tier};
-use jlc_bom_cost::report::render_markdown;
+use jlc_bom_cost::report::{render_markdown, AnalyzeLine};
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -1032,4 +1033,167 @@ fn prop_merge_duplicate_designators_conserve_multiset() {
             assert_eq!(m.quantity, m.designators.len());
         }
     }
+}
+
+/// 直接构造指定币种/小计/库存/错误的 ItemOutcome（报告汇总边界属性用，不走网络）
+fn mk_outcome(
+    currency: &str,
+    subtotal: Option<f64>,
+    unit_price: Option<f64>,
+    stock: Option<i64>,
+    lookup_error: Option<&str>,
+    quoted: bool,
+    failed: bool,
+) -> ItemOutcome {
+    ItemOutcome {
+        line: AnalyzeLine {
+            designators: vec!["R1".into()],
+            quantity_per_board: 1,
+            demand: 1,
+            value: "v".into(),
+            footprint: "0603".into(),
+            lcsc: Some("C1".into()),
+            part_name: String::new(),
+            jlc_class: String::new(),
+            model: String::new(),
+            brand: String::new(),
+            stock,
+            moq: None,
+            currency: currency.into(),
+            price_source: String::new(),
+            unit_price,
+            subtotal,
+            tier_ladder: None,
+            below_moq: false,
+            lookup_error: lookup_error.map(str::to_string),
+            alternatives: Vec::new(),
+        },
+        quoted,
+        failed,
+        warnings: Vec::new(),
+    }
+}
+
+/// 空 BOM 报告渲染边界：零 outcomes → 汇总全零、币种缺省 USD、渲染不 panic、
+/// 章节编号连续；qty=1 × rate=0 组合下 CNY 合计 == 原币合计，单套成本 == 小计。
+#[test]
+fn prop_empty_items_report_render() {
+    let rpt = build_report("p".into(), 1, 7.2, vec![], vec![]);
+    assert_eq!(rpt.total_usd, 0.0);
+    assert_eq!(rpt.total_cny_native, 0.0);
+    assert_eq!(rpt.total_cny, 0.0);
+    assert_eq!(rpt.currency, "USD", "无已报价行时币种缺省 USD");
+    assert_eq!((rpt.quoted_lines, rpt.failed_lines), (0, 0));
+    assert_eq!((rpt.stock_zero_lines, rpt.stock_unknown_lines), (0, 0));
+    let md = render_markdown(&rpt);
+    let nums: Vec<usize> = md
+        .lines()
+        .filter_map(|l| l.strip_prefix("## ")?.split('.').next()?.parse().ok())
+        .collect();
+    assert_eq!(nums, (1..=nums.len()).collect::<Vec<_>>(), "空报告章节编号连续: {nums:?}");
+    assert!(md.contains("| 合计（USD） | $0.0000 |"), "{md}");
+    assert!(md.contains("| 合计（CNY 估算，汇率 7.2） | ¥0.00 |"), "{md}");
+
+    // qty=1 × rate=0 / rate=7.2：单套成本 = 小计，CNY 合计 = USD×rate + 原币
+    for rate in [0.0f64, 7.2] {
+        let o = mk_outcome("USD", Some(2.5), Some(2.5), Some(5), None, true, false);
+        let r1 = build_report("p".into(), 1, rate, vec![o], vec![]);
+        assert_eq!(r1.total_usd, 2.5);
+        assert_eq!(r1.total_cny, 2.5 * rate, "rate={rate}");
+        let md1 = render_markdown(&r1);
+        assert!(md1.contains("| 单套成本（USD） | $2.5000 |"), "qty=1 单套成本=小计: {md1}");
+        assert!(md1.contains("| 2.5000 |"), "纯 USD 小计单元格 4 位小数: {md1}");
+    }
+    // rate=0 且 CNY 行：total_cny == total_cny_native（汇率不吞掉原币）
+    let c = mk_outcome("CNY", Some(7.25), Some(7.25), None, None, true, false);
+    let r2 = build_report("p".into(), 1, 0.0, vec![c], vec![]);
+    assert_eq!(r2.total_cny, r2.total_cny_native);
+    assert_eq!(r2.currency, "CNY");
+}
+
+/// 混合币种分账边界：CNY 行（含小写 cny）入原币合计、USD 行按 rate 折算，
+/// currency 标注随已报价行币种变化；无小计行不入任何合计。
+#[test]
+fn prop_mixed_currency_report_totals() {
+    let usd = mk_outcome("USD", Some(1.0), Some(1.0), Some(3), None, true, false);
+    let cny = mk_outcome("CNY", Some(7.25), Some(7.25), Some(10), None, true, false);
+    let cny_lower = mk_outcome("cny", Some(0.5), Some(0.5), None, None, true, false);
+    let usd_noprice = mk_outcome("USD", None, None, None, Some("无立创编号"), false, true);
+
+    // USD + CNY 混合
+    let r = build_report(
+        "p".into(),
+        2,
+        2.0,
+        vec![usd.clone(), cny.clone(), cny_lower.clone(), usd_noprice.clone()],
+        vec![],
+    );
+    assert_eq!(r.total_usd, 1.0, "只有 USD 行入 USD 合计");
+    assert_eq!(r.total_cny_native, 7.75, "CNY 行（含小写）入原币合计");
+    assert_eq!(r.total_cny, 1.0 * 2.0 + 7.75);
+    assert_eq!(r.currency, "USD+CNY");
+    assert_eq!(r.quoted_lines, 3);
+    assert_eq!(r.failed_lines, 1);
+
+    // 仅 CNY（失败行是 USD 但无 unit_price → 不触发 has_usd）
+    let r2 = build_report(
+        "p".into(),
+        1,
+        7.2,
+        vec![cny.clone(), cny_lower.clone(), usd_noprice.clone()],
+        vec![],
+    );
+    assert_eq!(r2.currency, "CNY");
+    assert_eq!(r2.total_usd, 0.0);
+    assert_eq!(r2.total_cny, r2.total_cny_native);
+
+    // 仅 USD
+    let r3 = build_report("p".into(), 1, 7.2, vec![usd, usd_noprice], vec![]);
+    assert_eq!(r3.currency, "USD");
+    assert_eq!(r3.total_cny, 1.0 * 7.2);
+
+    // 混合报告渲染不 panic、章节编号连续、币种标注出现
+    let md = render_markdown(&r);
+    let nums: Vec<usize> = md
+        .lines()
+        .filter_map(|l| l.strip_prefix("## ")?.split('.').next()?.parse().ok())
+        .collect();
+    assert_eq!(nums, (1..=nums.len()).collect::<Vec<_>>());
+    assert!(md.contains("USD+CNY"), "{md}");
+}
+
+/// 库存三态计数边界：stock_zero/unknown 只数「无查询错误」的行；
+/// quoted/failed 按 outcome 计数；warnings（全局 + 逐行）透传到报告。
+#[test]
+fn prop_stock_counters_and_warnings_aggregation() {
+    let zero = mk_outcome("USD", Some(1.0), Some(1.0), Some(0), None, true, false);
+    let unknown = mk_outcome("USD", Some(1.0), Some(1.0), None, None, true, false);
+    let known = mk_outcome("USD", Some(1.0), Some(1.0), Some(5), None, true, false);
+    let err_none = mk_outcome("USD", None, None, None, Some("离线模式且无缓存"), false, true);
+    let err_zero = mk_outcome("USD", None, None, Some(0), Some("查询失败"), false, true);
+    let mut zero = zero;
+    zero.warnings = vec!["库存为 0，无法直采".into()];
+    let mut err_none = err_none;
+    err_none.warnings = vec!["w-err".into()];
+
+    let r = build_report(
+        "p".into(),
+        1,
+        7.2,
+        vec![zero, unknown, known, err_none, err_zero],
+        vec!["global-w".into()],
+    );
+    assert_eq!(r.stock_zero_lines, 1, "stock=0 但带错误的行不计入 0 库存");
+    assert_eq!(r.stock_unknown_lines, 1, "stock=None 但带错误的行不计入未知");
+    assert_eq!((r.quoted_lines, r.failed_lines), (3, 2));
+    assert_eq!(r.total_usd, 3.0, "无小计行不入合计");
+    assert_eq!(r.lines.len(), 5, "全部行（含失败行）入 lines");
+    assert!(r.warnings.contains(&"global-w".to_string()));
+    assert!(r.warnings.contains(&"库存为 0，无法直采".to_string()));
+    assert!(r.warnings.contains(&"w-err".to_string()));
+    let md = render_markdown(&r);
+    assert!(md.contains("| 库存为 0（无法直采） | 1 种 |"), "{md}");
+    assert!(md.contains("| 库存数据缺失（未知） | 1 种 |"), "{md}");
+    // 未知库存渲染「未知」、错误行渲染「-」
+    assert!(md.contains("| 未知 |"), "{md}");
 }
