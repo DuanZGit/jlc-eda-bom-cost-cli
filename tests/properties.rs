@@ -1197,3 +1197,91 @@ fn prop_stock_counters_and_warnings_aggregation() {
     // 未知库存渲染「未知」、错误行渲染「-」
     assert!(md.contains("| 未知 |"), "{md}");
 }
+
+/// 换行撕表 bug 修复回归（fuzz f4 钉住的那个 bug）：\n / \r / | 混合的自由文本
+/// 经 cell()（换行→空格、| 转义）后，渲染出的每个表格数据行必须是单物理行、
+/// 逻辑列数 == 表头列数；换行内容以空格形式保留不丢失。
+/// 表头识别用「分隔行只含 | - : 空格」过滤掉标题/警告原文里换行撕出的伪表头行。
+#[test]
+fn prop_newline_cr_pipe_cells_keep_table_intact() {
+    const POOL: &[char] = &['\n', '\r', '|', '\\', 'a', 'B', '9', ' ', '位', '号', '(', ')', '-', ':', ';'];
+    fn gen_text(rng: &mut Rng, max_len: u64) -> String {
+        let n = 1 + rng.below(max_len);
+        (0..n).map(|_| POOL[rng.below(POOL.len() as u64) as usize]).collect()
+    }
+    // 逻辑列数：先消掉转义的 \|，再按未转义 | 切分
+    fn cols_of(line: &str) -> usize {
+        line.replace("\\|", "\u{1}").split('|').count() - 2
+    }
+    // 真分隔行只由 | - : 空格构成；伪表头的「下一行」是内容碎片（含其他字符），据此过滤
+    fn is_sep(l: &str) -> bool {
+        !l.is_empty() && l.starts_with('|') && l.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+    }
+    let mut rng = Rng::new(0x4E45_574C_314E); // "NEWL1N"
+    for round in 0..120 {
+        let n = rng.range(1, 4) as usize;
+        let mut outcomes = Vec::new();
+        for _ in 0..n {
+            let mut o = analyze_item(&item(Some("C1"), "v", "0603", 1), 1, true, None, 0, true);
+            o.line.designators = vec![gen_text(&mut rng, 6)];
+            o.line.value = gen_text(&mut rng, 10);
+            o.line.footprint = gen_text(&mut rng, 8);
+            o.line.model = gen_text(&mut rng, 8);
+            o.line.jlc_class = gen_text(&mut rng, 6);
+            o.line.stock = Some(rng.range(0, 9) as i64);
+            o.line.unit_price = Some(0.5);
+            o.line.subtotal = Some(1.25);
+            o.line.lookup_error = None;
+            o.quoted = true;
+            o.failed = false;
+            if rng.below(2) == 0 {
+                o.line.alternatives.push(jlc_bom_cost::report::AltSuggestion {
+                    code: gen_text(&mut rng, 8),
+                    model: gen_text(&mut rng, 8),
+                    spec: gen_text(&mut rng, 8),
+                    class: if rng.below(2) == 0 { "base" } else { "extend" }.into(),
+                    stock: match rng.below(3) { 0 => None, 1 => Some(0), _ => Some(5) },
+                    price_at_demand: if rng.below(2) == 0 { Some(0.2) } else { None },
+                    reason: gen_text(&mut rng, 10),
+                });
+            }
+            outcomes.push(o);
+        }
+        let warnings = if rng.below(3) == 0 { vec![gen_text(&mut rng, 8)] } else { vec![] };
+        let rpt = build_report("p".into(), 1, 7.2, outcomes, warnings);
+        let md = render_markdown(&rpt);
+        // 确定性：同一报告渲染两次一致
+        assert_eq!(md, render_markdown(&rpt), "round {round} 渲染不确定");
+        // 逐表检查：表头行 + 真分隔行 → 其后每个数据行列数 == 表头列数
+        let lines: Vec<&str> = md.lines().collect();
+        let mut checked = 0;
+        let mut i = 0;
+        while i < lines.len() {
+            let l = lines[i];
+            if l.starts_with('|') && i + 1 < lines.len() && is_sep(lines[i + 1]) {
+                let header_cols = cols_of(l);
+                assert!(header_cols >= 2, "round {round} 表头列数异常: {l:?}");
+                let mut j = i + 2;
+                while j < lines.len() && lines[j].starts_with('|') {
+                    let cols = cols_of(lines[j]);
+                    assert_eq!(cols, header_cols,
+                        "round {round} 第 {j} 行列数 {cols} ≠ 表头 {header_cols}: {:?}\n完整输出:\n{md}", lines[j]);
+                    j += 1;
+                }
+                checked += 1;
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(checked >= 2, "round {round} 至少应有明细表与汇总表: {md}");
+        // 内容保留：走 cell() 的字段以「换行→空格、| 转义」后的形式出现在输出里
+        for l in &rpt.lines {
+            for field in [&l.value, &l.footprint, &l.model] {
+                if field.is_empty() { continue; }
+                let expect = field.replace(['\n', '\r'], " ").replace('|', "\\|");
+                assert!(md.contains(&expect), "round {round} 单元格内容丢失: {field:?}\n完整输出:\n{md}");
+            }
+        }
+    }
+}
