@@ -1,0 +1,6 @@
+designator,quantity,value,footprint,lcsc,name
+"C1,C2,C3",3,10µF,0603,C15415,10uF ±20% 16V
+C12,1,100nF,0402,C14663,100nF X7R 16V
+D1,1,1N4148W,SOD-123,C81596,Switching Diode
+"R1,R2",2,"10KΩ ±1%","0402",C25744,Chip Resistor 10K
+U1,1,NE555,SOP-8-4.0mm,C504549,NE555 Timer

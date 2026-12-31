@@ -1,6 +1,7 @@
 //! jlc-bom-cost 库：解析 .eprj3 工程、查询立创价格、生成成本报告。
 
 pub mod analyze;
+pub mod csv;
 pub mod eprj3;
 pub mod jlc;
 pub mod lcsc;

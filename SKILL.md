@@ -5,7 +5,7 @@ description: 嘉立创EDA 专业版 BOM 成本与采买分析。用 jlc-bom-cost
 
 # jlc-bom-cost
 
-读嘉立创EDA专业版 `.eprj3` 工程 → 导出 BOM → 按立创商城编号查价格与库存 → 输出成本报告 + 替代料建议。
+读嘉立创EDA专业版 `.eprj3` 工程或 CSV BOM 文件（`--csv`）→ 导出 BOM → 按立创商城编号查价格与库存 → 输出成本报告 + 替代料建议。
 
 ## 何时用
 
@@ -29,9 +29,11 @@ cargo build --release
 ```bash
 # 1. 离线解析 BOM（不联网）
 jlc-bom-cost bom <工程目录或 .eprj3> [--json] [--out bom.csv]
+jlc-bom-cost bom --csv <BOM.csv> [--json] [--out bom.csv]   # CSV 输入，与工程路径二选一
 
 # 2. 查价 + 成本报告 + 替代料建议
 jlc-bom-cost analyze <工程目录或 .eprj3> --qty 10 --cache ./cache --out report.md
+jlc-bom-cost analyze --csv <BOM.csv> --qty 10 --cache ./cache --out report.md
 
 # 3. 查单个立创编号的阶梯价与库存
 jlc-bom-cost check C11702

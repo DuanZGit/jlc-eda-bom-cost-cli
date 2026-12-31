@@ -1,7 +1,7 @@
 //! jlc-bom-cost —— 嘉立创EDA 专业版 BOM 成本与采买分析 CLI
 
 use clap::{Parser, Subcommand};
-use jlc_bom_cost::{analyze, eprj3, jlc, lcsc, report};
+use jlc_bom_cost::{analyze, csv, eprj3, jlc, lcsc, report};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -14,10 +14,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 解析 .eprj3 工程并输出 BOM（离线，不联网）
+    /// 解析 .eprj3 工程或 --csv CSV 文件并输出 BOM（离线，不联网）
     Bom {
-        /// .eprj3 工程目录（或 .esch2 文件）
-        path: PathBuf,
+        /// .eprj3 工程目录（或 .esch2 文件）；与 --csv 二选一
+        path: Option<PathBuf>,
+        /// 从 CSV 文件读 BOM（与工程路径二选一，格式见 README）；
+        /// 可写 `--csv <文件>`，也可 `--csv` 不带值 + 位置参数指向 CSV 文件
+        #[arg(long, value_name = "FILE", num_args = 0..=1)]
+        csv: Option<Option<PathBuf>>,
         /// 输出 JSON
         #[arg(long)]
         json: bool,
@@ -25,9 +29,14 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// 查询立创商城价格与库存，生成成本报告与替代料建议
+    /// 查询立创商城价格与库存，生成成本报告与替代料建议（输入 .eprj3 工程或 --csv CSV）
     Analyze {
-        path: PathBuf,
+        /// .eprj3 工程目录（或 .esch2 文件）；与 --csv 二选一
+        path: Option<PathBuf>,
+        /// 从 CSV 文件读 BOM（与工程路径二选一，格式见 README）；
+        /// 可写 `--csv <文件>`，也可 `--csv` 不带值 + 位置参数指向 CSV 文件
+        #[arg(long, value_name = "FILE", num_args = 0..=1)]
+        csv: Option<Option<PathBuf>>,
         /// 采购套数（每套 = 一块板的 BOM）
         #[arg(long, default_value_t = 1)]
         qty: u32,
@@ -105,11 +114,49 @@ fn write_or_print(text: &str, out: Option<PathBuf>) -> Result<bool, String> {
     }
 }
 
+/// 解析 BOM 输入源：工程路径与 --csv 二选一，必须且只能给一个。
+/// 支持三种写法：`bom <工程路径>`、`bom --csv <文件>`、`bom <CSV文件> --csv`。
+/// 出错时打印 `ERROR [CODE]: message`（eprj3 错误沿用 `ERROR: message` 文案）并返回退出码 1。
+fn load_bom(path: Option<PathBuf>, csv: Option<Option<PathBuf>>) -> Result<eprj3::ProjectBom, ExitCode> {
+    match (path, csv) {
+        (None, None) => {
+            eprintln!("ERROR [BOM_INPUT]: 需指定工程路径或 --csv CSV 文件（二选一）");
+            Err(ExitCode::from(1))
+        }
+        (Some(_), Some(Some(_))) => {
+            eprintln!("ERROR [BOM_INPUT]: 工程路径与 --csv 二选一，不能同时指定");
+            Err(ExitCode::from(1))
+        }
+        (None, Some(None)) => {
+            eprintln!("ERROR [BOM_INPUT]: --csv 需要 CSV 文件参数（如: bom --csv <文件>）");
+            Err(ExitCode::from(1))
+        }
+        (Some(p), None) => match eprj3::parse_project(&p) {
+            Ok(p) => Ok(p),
+            Err(e) => {
+                eprintln!("ERROR: {e}");
+                Err(ExitCode::from(1))
+            }
+        },
+        // `--csv <文件>`，或 `--csv` 不带值 + 位置参数指向 CSV 文件
+        (None, Some(Some(c))) | (Some(c), Some(None)) => match csv::parse_csv(&c) {
+            Ok(p) => Ok(p),
+            Err(e) => {
+                eprintln!("ERROR [CSV_INPUT]: {e}");
+                Err(ExitCode::from(1))
+            }
+        },
+    }
+}
+
 fn run() -> Result<ExitCode, String> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Bom { path, json, out } => {
-            let p = eprj3::parse_project(&path)?;
+        Cmd::Bom { path, csv, json, out } => {
+            let p = match load_bom(path, csv) {
+                Ok(p) => p,
+                Err(code) => return Ok(code),
+            };
             let text = if json {
                 serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?
             } else if out.is_none() {
@@ -131,9 +178,12 @@ fn run() -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Analyze { path, qty, rate, cache, offline, top, no_alternatives, json, out } => {
+        Cmd::Analyze { path, csv, qty, rate, cache, offline, top, no_alternatives, json, out } => {
             let qty = qty.max(1);
-            let p = eprj3::parse_project(&path)?;
+            let p = match load_bom(path, csv) {
+                Ok(p) => p,
+                Err(code) => return Ok(code),
+            };
             let outcomes = analyze::analyze_all(&p.items, qty, offline, cache.as_deref(), top, no_alternatives);
             let rpt = analyze::build_report(p.project_path.clone(), qty, rate, outcomes, p.warnings.clone());
             let text = if json { serde_json::to_string_pretty(&rpt).map_err(|e| e.to_string())? } else { report::render_markdown(&rpt) };

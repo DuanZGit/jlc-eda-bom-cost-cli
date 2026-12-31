@@ -99,6 +99,29 @@ jlc-bom-cost check C11702
 jlc-bom-cost alternatives 0402WGF1001TCE --top 3
 ```
 
+### 5) CSV BOM 输入（无需嘉立创EDA工程）
+
+`bom` 与 `analyze` 支持直接读 CSV 文件当 BOM，不依赖 .eprj3 工程；工程路径与 `--csv` 二选一（同时给或都不给报 `ERROR [BOM_INPUT]`，退出码 1）：
+
+```bash
+jlc-bom-cost bom --csv tests/fixtures/sample.csv
+jlc-bom-cost analyze --csv tests/fixtures/sample.csv --qty 10 --cache ./cache --out report.md
+```
+
+CSV 格式（首行表头，六列缺一不可；列顺序任意、表头匹配不区分大小写）：
+
+```csv
+designator,quantity,value,footprint,lcsc,name
+"C1,C2,C3",3,10µF,0603,C15415,10uF ±20% 16V
+R1,1,10KΩ,0402,C25744,Chip Resistor 10K
+```
+
+- `designator`：一个或多个位号；多个时字段内用逗号分隔并把整个字段用双引号包裹（支持 RFC 4180 引号字段与 `""` 转义）
+- `quantity`：每套数量，正整数；与位号个数不一致时给警告并按 `quantity` 计算
+- `lcsc`：立创编号，可留空（该器件无法查价，计入查询失败）
+- `value` / `footprint` / `name`：可留空
+- 厂商 / 厂商型号 / 嘉立创分类不经 CSV 提供，报告相应列显示 `-`
+
 ## 数据来源与行为说明
 
 | 数据 | 接口 | 说明 |
@@ -128,12 +151,12 @@ B 站发布：https://www.bilibili.com/video/BV1ed2Cz2E1g/ （标题与简介均
 
 ## 测试案例
 
-详见 [tests/cases/README.md](tests/cases/README.md)（6 个案例，每个含安装步骤、运行命令、预期结果）。
+详见 [tests/cases/README.md](tests/cases/README.md)（7 个案例，每个含安装步骤、运行命令、预期结果）。
 
 ```bash
 cargo build --release
-bash tests/run_all.sh      # 2026-12-30 实测 PASS=6 FAIL=0（约 6s）
-cargo test                 # 19 项：离线集成测试 5 项 + 属性测试 14 项（约 0.2s，不联网）
+bash tests/run_all.sh      # 2026-12-31 实测 PASS=7 FAIL=0（约 6s）
+cargo test                 # 38 项：csv 单元测试 9 项 + 离线集成测试 5 项 + 属性测试 24 项（约 0.2s，不联网）
 ```
 
 | 编号 | 验证点 | 联网 |
@@ -144,6 +167,7 @@ cargo test                 # 19 项：离线集成测试 5 项 + 属性测试 14
 | T4 | 不存在的立创编号 → 查无此料 + 退出码 1 | 是 |
 | T5 | 离线 + 空缓存 → 不伪造价格 + 退出码 4 | 否 |
 | T6 | 替代料关键字搜索 | 是 |
+| T7 | CSV 输入 BOM（--csv，合并位号 + 带引号字段） | 否 |
 
 ## 目录结构
 
@@ -153,15 +177,16 @@ src/
   lib.rs      共享 HTTP Agent（连接复用）与常量
   analyze.rs  查价/替代料/并发调度/报告组装（纯逻辑，可被属性测试直接调用）
   eprj3.rs    .eprj3 / .esch2 解析 → BOM 与器件归并
+  csv.rs      CSV BOM 解析（RFC 4180 引号字段 → BomItem，--csv 输入源）
   lcsc.rs     立创商城详情查询 + 缓存 + 阶梯价匹配
   jlc.rs      嘉立创 SMT 搜索（替代料候选）
   report.rs   报告数据结构与 Markdown 渲染
 tests/
-  cases/      6 个可运行测试案例（安装步骤 / 运行命令 / 预期结果）
+  cases/      7 个可运行测试案例（安装步骤 / 运行命令 / 预期结果）
   run_all.sh  一键跑全部案例
   cli_test.rs cargo test 集成测试（5 项）
-  properties.rs 属性测试（14 项，固定种子 LCG，无新增依赖）
-  fixtures/   异常夹具（损坏/空工程）
+  properties.rs 属性测试（24 项，固定种子 LCG，无新增依赖）
+  fixtures/   测试夹具（损坏/空工程 / sample.csv）
 examples/555呼吸灯-锂电TypeC充电/   真实练习工程（.eprj3）
 docs/         立项书、目标验收表、模型实测记录、不变量与属性测试
 SKILL.md      agent 可调用说明（命令、参数、输出解读）

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # jlc-bom-cost 可运行测试案例统一入口（Git Bash / WSL / Linux / macOS）
 # 用法： bash tests/run_all.sh
-# 依赖：已 cargo build --release（或 debug）。T3/T6 需要联网，T1/T2/T4/T5 离线可跑。
+# 依赖：已 cargo build --release（或 debug）。T3/T6 需要联网，T1/T2/T4/T5/T7 离线可跑。
 
 set -u
 cd "$(dirname "$0")/.."
@@ -63,6 +63,12 @@ echo "T6 alternatives 关键字搜索（需要联网）"
 T6="$("$BIN" alternatives 0402WGF1001TCE --top 3 2>&1)"; RC=$?
 echo "$T6" | grep -q "C11702" && [ $RC -eq 0 ] \
   && ok "返回含 C11702 的候选" || bad "T6 不符合预期 (exit=$RC): $T6"
+
+# ---------- T7: CSV BOM 输入 ----------
+echo "T7 CSV 输入 → 离线解析 BOM（--csv，含多器件合并位号与带引号字段）"
+T7="$("$BIN" bom --csv tests/fixtures/sample.csv 2>&1)"; RC=$?
+echo "$T7" | grep -q "器件种类 5" && echo "$T7" | grep -q "位号 8" && echo "$T7" | grep -q "C1,C2,C3" && echo "$T7" | grep -q "R1,R2" && echo "$T7" | grep -q "C15415" && [ $RC -eq 0 ] \
+  && ok "CSV 5 种器件 / 8 位号，合并位号行正确 (exit=$RC)" || bad "T7 输出不符合预期 (exit=$RC): $T7"
 
 echo
 echo "结果: PASS=$PASS FAIL=$FAIL"
