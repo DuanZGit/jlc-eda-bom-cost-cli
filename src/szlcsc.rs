@@ -11,7 +11,6 @@ use crate::lcsc::{opt_i64, parse_tiers, s, LookupError, PartPrice};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const SEARCH_URL: &str = "https://so.szlcsc.com/global.html?k=";
 
@@ -131,8 +130,7 @@ pub fn lookup(code: &str, cache_dir: Option<&Path>, offline: bool) -> Result<Par
     }
 
     let url = format!("{SEARCH_URL}{code_up}");
-    let mut last_err = String::new();
-    for attempt in 1..=3 {
+    crate::lcsc::retry_loop(3, 600, "请求国内站立创商城搜索页失败", &code_up, |_attempt| {
         match crate::agent().get(&url).set("User-Agent", crate::UA).call() {
             Ok(r) => match r.into_string() {
                 Ok(text) => match parse_search_page(&code_up, &text, "szlcsc-search") {
@@ -140,26 +138,24 @@ pub fn lookup(code: &str, cache_dir: Option<&Path>, offline: bool) -> Result<Par
                         if let Some(dir) = cache_dir {
                             let _ = write_cache(dir, &pp);
                         }
-                        return Ok(pp);
+                        crate::lcsc::Step::Ok(pp)
                     }
-                    Err(ParseError::NotFound(e)) => return Err(e),
-                    Err(ParseError::BadPage(e)) => last_err = e.message,
+                    // NotFound 不重试（再搜也不会精确命中）；BadPage 可能被风控，可重试
+                    Err(ParseError::NotFound(e)) => crate::lcsc::Step::Fail(e),
+                    Err(ParseError::BadPage(e)) => crate::lcsc::Step::Retry(e.message),
                 },
-                Err(e) => last_err = format!("读取响应失败: {e}"),
+                Err(e) => crate::lcsc::Step::Retry(format!("读取响应失败: {e}")),
             },
             Err(ureq::Error::Status(status, _)) => {
-                last_err = format!("HTTP {status}");
                 if (400..500).contains(&status) && status != 429 {
-                    break; // 4xx 不重试
+                    crate::lcsc::Step::Fail(le(&code_up, format!("HTTP {status}"))) // 4xx 不重试
+                } else {
+                    crate::lcsc::Step::Retry(format!("HTTP {status}"))
                 }
             }
-            Err(e) => last_err = format!("网络错误: {e}"),
+            Err(e) => crate::lcsc::Step::Retry(format!("网络错误: {e}")),
         }
-        if attempt < 3 {
-            std::thread::sleep(Duration::from_millis(600 * attempt as u64));
-        }
-    }
-    Err(err(format!("请求国内站立创商城搜索页失败（已重试 3 次）: {last_err}")))
+    })
 }
 
 #[cfg(test)]

@@ -113,6 +113,38 @@ pub fn parse_detail(code: &str, body: &Value, source: &str) -> Result<PartPrice,
     })
 }
 
+/// 重试循环的单步结果：成功 / 立即失败（不重试，如查无此料、4xx）/ 失败可重试（记录原因继续）。
+pub enum Step<T> {
+    Ok(T),
+    Fail(LookupError),
+    Retry(String),
+}
+
+/// 查价重试循环（lcsc 与 szlcsc 共用）：逐次执行 step，按实际尝试次数报告错误。
+/// 4xx 不重试的逻辑由调用方在 step 里返回 Fail 表达；退避时长 = backoff_ms * attempt。
+pub fn retry_loop<T>(
+    max_attempts: usize,
+    backoff_ms: u64,
+    fail_prefix: &str,
+    code: &str,
+    mut step: impl FnMut(usize) -> Step<T>,
+) -> Result<T, LookupError> {
+    let mut last_err = String::new();
+    for attempt in 1..=max_attempts {
+        match step(attempt) {
+            Step::Ok(v) => return Ok(v),
+            Step::Fail(e) => return Err(e),
+            Step::Retry(msg) => {
+                last_err = msg;
+                if attempt < max_attempts {
+                    std::thread::sleep(Duration::from_millis(backoff_ms * attempt as u64));
+                }
+            }
+        }
+    }
+    Err(le(code, format!("{fail_prefix}（已尝试 {max_attempts} 次）: {last_err}")))
+}
+
 /// 写入缓存（供嘉立创 SMT 搜索回退结果使用，格式为 PartPrice JSON）
 pub fn write_cache(cache_dir: &Path, pp: &PartPrice) -> std::io::Result<()> {
     fs::create_dir_all(cache_dir)?;
@@ -154,32 +186,34 @@ pub fn lookup(code: &str, cache_dir: Option<&Path>, offline: bool) -> Result<Par
     }
 
     let url = format!("{DETAIL_URL}{code_up}");
-    let mut last_err = String::new();
-    for attempt in 1..=3 {
+    retry_loop(3, 600, "请求立创商城接口失败", &code_up, |_attempt| {
         match crate::agent().get(&url).set("User-Agent", crate::UA).call() {
-            Ok(r) => {
-                let text = r.into_string().map_err(|e| err(format!("读取响应失败: {e}")))?;
-                let v: Value = serde_json::from_str(&text).map_err(|e| err(format!("响应不是合法 JSON: {e}")))?;
-                let parsed = parse_detail(&code_up, &v, "network")?;
-                if let Some(dir) = cache_dir {
-                    let _ = fs::create_dir_all(dir);
-                    let _ = fs::write(cache_path(dir, &code_up), &text);
-                }
-                return Ok(parsed);
-            }
+            Ok(r) => match r.into_string() {
+                Ok(text) => match serde_json::from_str::<Value>(&text) {
+                    Ok(v) => match parse_detail(&code_up, &v, "network") {
+                        Ok(parsed) => {
+                            if let Some(dir) = cache_dir {
+                                let _ = fs::create_dir_all(dir);
+                                let _ = fs::write(cache_path(dir, &code_up), &text);
+                            }
+                            Step::Ok(parsed)
+                        }
+                        Err(e) => Step::Fail(e), // 查无此料 / 无阶梯价：重试也无用
+                    },
+                    Err(e) => Step::Retry(format!("响应不是合法 JSON: {e}")),
+                },
+                Err(e) => Step::Retry(format!("读取响应失败: {e}")),
+            },
             Err(ureq::Error::Status(status, _)) => {
-                last_err = format!("HTTP {status}");
                 if (400..500).contains(&status) && status != 429 {
-                    break; // 4xx 不重试
+                    Step::Fail(le(&code_up, format!("HTTP {status}"))) // 4xx 不重试
+                } else {
+                    Step::Retry(format!("HTTP {status}"))
                 }
             }
-            Err(e) => last_err = format!("网络错误: {e}"),
+            Err(e) => Step::Retry(format!("网络错误: {e}")),
         }
-        if attempt < 3 {
-            std::thread::sleep(Duration::from_millis(600 * attempt as u64));
-        }
-    }
-    Err(err(format!("请求立创商城接口失败（已重试 3 次）: {last_err}")))
+    })
 }
 
 /// 按需求数量匹配阶梯价：取 ladder <= qty 的最大档；不足最低档时取最低档并返回 false。
@@ -190,5 +224,52 @@ pub fn price_for_qty(tiers: &[Tier], qty: u32) -> Option<(Tier, bool)> {
     match tiers.iter().filter(|t| t.ladder <= qty).max_by_key(|t| t.ladder) {
         Some(t) => Some((t.clone(), true)),
         None => Some((tiers.iter().min_by_key(|t| t.ladder).cloned()?, false)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 重试循环边界：成功透传；Fail 立即返回不消耗后续尝试；
+    /// Retry 耗尽后错误信息报告实际尝试次数（不固定写 3）；4xx 类 Fail 只尝试一次。
+    #[test]
+    fn retry_loop_reports_actual_attempts_and_short_circuits() {
+        // 1) 成功直接返回，step 只被调一次
+        let calls = AtomicUsize::new(0);
+        let ok = retry_loop(3, 0, "p", "C1", |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Step::Ok(42)
+        })
+        .expect("应成功");
+        assert_eq!(ok, 42);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        // 2) Fail 立即返回：后面的尝试不再执行（模拟 4xx 不重试）
+        let calls = AtomicUsize::new(0);
+        let e = retry_loop(3, 0, "请求失败", "C1", |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Step::Fail(le("C1", "HTTP 404")) as Step<i32>
+        })
+        .expect_err("应失败");
+        assert_eq!(e.code, "C1");
+        assert_eq!(e.message, "HTTP 404");
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "Fail 后不应再尝试");
+
+        // 3) Retry 耗尽：错误信息带实际尝试次数 3
+        let calls = AtomicUsize::new(0);
+        let e = retry_loop::<i32>(3, 0, "请求失败", "C2", |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Step::Retry("网络错误".into())
+        })
+        .expect_err("应失败");
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        assert!(e.message.contains("已尝试 3 次"), "got: {}", e.message);
+        assert!(e.message.contains("网络错误"), "got: {}", e.message);
+
+        // 4) max_attempts=1 时耗尽只报 1 次（原实现会错写「已重试 3 次」）
+        let e = retry_loop::<i32>(1, 0, "请求失败", "C3", |_| Step::Retry("x".into())).expect_err("应失败");
+        assert!(e.message.contains("已尝试 1 次"), "got: {}", e.message);
     }
 }
