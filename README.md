@@ -167,7 +167,7 @@ B 站发布：https://www.bilibili.com/video/BV1ed2Cz2E1g/ （标题与简介均
 ```bash
 cargo build --release
 bash tests/run_all.sh      # 2026-12-31 实测 PASS=12 FAIL=0（约 40s，T3/T6/T8b/T9c 需联网）
-cargo test                 # 57 项：单元测试 16 项（csv/lcsc 9 + 国内站 szlcsc 7）+ 离线集成测试 5 项 + 模糊测试 8 项 + 属性测试 28 项（约 0.2s，不联网）
+cargo test                 # 60 项：单元测试 18 项（csv 9 + lcsc 1 + 国内站 szlcsc 7 + report 1）+ 离线集成测试 5 项 + 模糊测试 9 项（fuzz 8 + lcsc_impl 1）+ 属性测试 28 项（约 0.2s，不联网）
 ```
 
 | 编号 | 验证点 | 联网 |

@@ -216,7 +216,19 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
             note(format!("- ❌ {}（{}）: {}\n", des, code, e));
         }
         if l.below_moq {
-            note(format!("- ⚠️ {}（{}）: 需求 {} 低于最小起订量 {}，已按最低阶梯价估算\n", des, lcsc, l.demand, l.moq.unwrap_or(0)));
+            // 两种成因分开说明：不足最小起订量 / 不足最低阶梯档（此时 moq 可能为 0，不能写成「低于起订量 0」）
+            let moq = l.moq.unwrap_or(0);
+            if l.demand < moq {
+                note(format!("- ⚠️ {}（{}）: 需求 {} 低于最小起订量 {}，已按最低阶梯价估算\n", des, lcsc, l.demand, moq));
+            } else {
+                note(format!(
+                    "- ⚠️ {}（{}）: 需求 {} 低于最低阶梯档 {}，已按该档阶梯价估算\n",
+                    des,
+                    lcsc,
+                    l.demand,
+                    l.tier_ladder.unwrap_or(0)
+                ));
+            }
         }
         if l.price_source == "jlcpcb-search" {
             note(format!("- ℹ️ {}（{}）: 立创商城详情接口无此料，价格/库存来自嘉立创 SMT 搜索接口\n", des, lcsc));
@@ -237,4 +249,65 @@ pub fn render_markdown(r: &AnalyzeReport) -> String {
     }
     s.push_str("\n> 价格与库存为查询时刻的接口返回值，仅供选型估算，请以下单页面为准。\n");
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report_with(below_moq: bool, demand: u32, moq: Option<u32>, tier_ladder: Option<u32>) -> AnalyzeReport {
+        AnalyzeReport {
+            project_path: "p".into(),
+            qty: 1,
+            rate: 7.2,
+            currency: "USD".into(),
+            lines: vec![AnalyzeLine {
+                designators: vec!["R1".into()],
+                quantity_per_board: 1,
+                demand,
+                value: "10k".into(),
+                footprint: "0402".into(),
+                lcsc: Some("C1".into()),
+                part_name: String::new(),
+                jlc_class: String::new(),
+                model: "m".into(),
+                brand: "b".into(),
+                stock: Some(100),
+                moq,
+                currency: "USD".into(),
+                price_source: "network".into(),
+                unit_price: Some(0.01),
+                subtotal: Some(0.01 * demand as f64),
+                tier_ladder,
+                below_moq,
+                lookup_error: None,
+                alternatives: Vec::new(),
+            }],
+            total_usd: 0.01 * demand as f64,
+            total_cny_native: 0.0,
+            total_cny: 0.01 * demand as f64 * 7.2,
+            quoted_lines: 1,
+            failed_lines: 0,
+            stock_zero_lines: 0,
+            stock_unknown_lines: 0,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// below_moq 的两种成因分开报：不足起订量报起订量，不足最低阶梯档报最低阶梯档
+    /// （moq=0 或 moq<=demand 时不得写出「低于最小起订量 0」）。
+    #[test]
+    fn below_moq_message_distinguishes_moq_and_min_ladder() {
+        // 1) 需求低于最低阶梯档，moq=0（嘉立创 SMT 回退路径固定 moq=0）
+        let md = render_markdown(&report_with(true, 1, Some(0), Some(10)));
+        assert!(md.contains("低于最低阶梯档 10"), "got: {md}");
+        assert!(!md.contains("最小起订量 0"), "got: {md}");
+        // 2) 真实低于最小起订量
+        let md = render_markdown(&report_with(true, 1, Some(5), Some(5)));
+        assert!(md.contains("低于最小起订量 5"), "got: {md}");
+        assert!(!md.contains("最低阶梯档"), "got: {md}");
+        // 3) 未标记 below_moq 时不出警告
+        let md = render_markdown(&report_with(false, 100, Some(1), Some(1)));
+        assert!(!md.contains("低于最小起订量") && !md.contains("低于最低阶梯档"), "got: {md}");
+    }
 }
